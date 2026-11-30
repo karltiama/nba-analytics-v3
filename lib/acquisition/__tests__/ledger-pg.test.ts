@@ -81,7 +81,7 @@ describe('raw.acquisition_requests SQL (narrow writer)', () => {
       expect(sql).not.toMatch(/\bdelete\b|\btruncate\b|\bdrop\b/i);
     }
     expect(ACQ_LEDGER_ARCHIVE_OUTCOME_SQL).toMatch(
-      /set archive_status = \$2, s3_key = \$3, envelope_sha256 = \$4, archived_at = \$5, archive_error = \$6\s+where request_id = \$1$/
+      /set archive_status = \$2, s3_key = \$3, envelope_sha256 = \$4, archived_at = \$5::timestamptz, archive_error = \$6\s+where request_id = \$1$/
     );
     expect(ACQ_LEDGER_PARSE_RESULT_SQL).toMatch(/set parse_ok = \$2, parse_error = \$3/);
     expect(ACQ_LEDGER_PARSE_RESULT_SQL).toMatch(/archive_status = 'archived'/);

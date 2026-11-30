@@ -46,11 +46,27 @@ export const ACQ_LEDGER_COLUMNS = [
   'collector_version',
 ] as const satisfies readonly (keyof AcqLedgerRow)[];
 
+const TIMESTAMP_COLUMNS = new Set<string>([
+  'controller_enqueued_at',
+  'request_started_at',
+  'response_received_at',
+  'body_completed_at',
+  'archived_at',
+]);
+
+function bound(column: string, index: number): string {
+  const token = `$${index}`;
+  if (TIMESTAMP_COLUMNS.has(column)) return `${token}::timestamptz`;
+  if (column === 'body_bytes') return `${token}::bigint`;
+  return token;
+}
+
+/** Text timestamps and bigint text are cast so node-pg does not send them as untyped text. */
 export const ACQ_LEDGER_INSERT_SQL = `insert into raw.acquisition_requests (${ACQ_LEDGER_COLUMNS.join(', ')})
-values (${ACQ_LEDGER_COLUMNS.map((_, i) => `$${i + 1}`).join(', ')})`;
+values (${ACQ_LEDGER_COLUMNS.map((column, i) => bound(column, i + 1)).join(', ')})`;
 
 export const ACQ_LEDGER_ARCHIVE_OUTCOME_SQL = `update raw.acquisition_requests
-set archive_status = $2, s3_key = $3, envelope_sha256 = $4, archived_at = $5, archive_error = $6
+set archive_status = $2, s3_key = $3, envelope_sha256 = $4, archived_at = $5::timestamptz, archive_error = $6
 where request_id = $1`;
 
 export const ACQ_LEDGER_PARSE_RESULT_SQL = `update raw.acquisition_requests

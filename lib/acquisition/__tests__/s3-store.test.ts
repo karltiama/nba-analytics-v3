@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { GetObjectCommand, HeadObjectCommand, PutObjectCommand, type S3Client } from '@aws-sdk/client-s3';
 import { describe, expect, it } from 'vitest';
+import { AcqObjectTooLargeError } from '@/lib/acquisition/archive';
 import { S3AcqArchiveStore, isPreconditionFailed } from '@/lib/acquisition/s3-store';
 
 type Sent = { name: string; input: Record<string, unknown> };
@@ -70,6 +71,25 @@ describe('S3AcqArchiveStore', () => {
     const store = new S3AcqArchiveStore({ bucket: 'b', client });
     expect(await store.head('k')).toEqual({ metadata: { 'body-sha256': 'abc' } });
     expect(await store.head('missing')).toBeNull();
+  });
+
+  it('GET stops when ContentLength is above maxBytes and does not read the stream', async () => {
+    let read = false;
+    const client = stubClient(() => ({
+      ContentLength: 300_000,
+      Metadata: {},
+      Body: {
+        destroy() {
+          read = true;
+        },
+        transformToByteArray: async () => {
+          throw new Error('full body was read');
+        },
+      },
+    }));
+    const store = new S3AcqArchiveStore({ bucket: 'b', client });
+    await expect(store.get('k', { maxBytes: 256 * 1024 })).rejects.toBeInstanceOf(AcqObjectTooLargeError);
+    expect(read).toBe(true);
   });
 
   it('GET reads bytes', async () => {

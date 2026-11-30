@@ -13,11 +13,29 @@ import {
   verifyAcquisitionContent,
   type AcquisitionRetentionCandidate,
 } from '@/lib/acquisition/retention-dry-run';
+import type { ColdReplayEvidence } from '@/lib/acquisition/cold-verify';
 
 const NOW = new Date('2026-11-30T18:00:00.000Z');
 const OLD = '2026-10-01T18:00:00.000Z';
 const RECENT = '2026-11-20T18:00:00.000Z';
 const HASH = 'ab'.repeat(32);
+
+function evidence(overrides: Partial<ColdReplayEvidence> = {}): ColdReplayEvidence {
+  return {
+    ok: true,
+    requestId: 'req-1',
+    metadataKey: 'ops-ledger/version=acq-ledger-cold.v1/request_id=req-1.json.gz',
+    metadataSha256: HASH,
+    providerKey:
+      'raw/source=balldontlie/league=nba/season=2026/entity=acq_games/obs_date=2026-10-01/scope=date/scope_id=2026-10-01/obs=20261001T180000000Z__run=run1__req=req-1__p=0000.json.gz',
+    envelopeSha256: HASH,
+    bodySha256: HASH,
+    metadataMatches: true,
+    verifiedAt: NOW.toISOString(),
+    reason: 'cold_replay_verified',
+    ...overrides,
+  };
+}
 
 function candidate(overrides: Partial<AcquisitionRetentionCandidate> = {}): AcquisitionRetentionCandidate {
   return {
@@ -33,7 +51,7 @@ function candidate(overrides: Partial<AcquisitionRetentionCandidate> = {}): Acqu
     pinnedByForeignKey: false,
     referencedByParent: false,
     applicationReferencesClear: true,
-    replayPreserved: true,
+    coldEvidence: evidence(),
     reconciliationPending: false,
     objectExists: true,
     archiveRequestId: 'req-1',
@@ -127,10 +145,21 @@ describe('acquisition retention dry-run', () => {
     });
   });
 
-  it('blocks expiration while replay still needs the Postgres row', () => {
-    const result = report([candidate({ replayPreserved: null })]);
-    expect(result.decisions[0]).toMatchObject({ status: 'BLOCKED_REPLAY_DEPENDENCY' });
-    expect(result.counts.ELIGIBLE_VERIFIED).toBe(0);
+  it('blocks expiration until cold replay evidence is fresh and matching', () => {
+    expect(report([candidate({ coldEvidence: null })]).decisions[0]).toMatchObject({
+      status: 'BLOCKED_REPLAY_DEPENDENCY',
+      reason: 'cold_evidence_absent',
+    });
+    const stale = new Date(NOW.getTime() - 16 * 60 * 1000).toISOString();
+    expect(report([candidate({ coldEvidence: evidence({ verifiedAt: stale }) })]).decisions[0]).toMatchObject({
+      status: 'BLOCKED_REPLAY_DEPENDENCY',
+      reason: 'cold_evidence_expired',
+    });
+    expect(report([candidate({ coldEvidence: evidence({ requestId: 'req-other' }) })]).decisions[0]).toMatchObject({
+      reason: 'cold_evidence_mismatch',
+    });
+    const source = readFileSync(path.join(__dirname, '../retention-dry-run.ts'), 'utf8');
+    expect(source).not.toContain('replayPreserved');
   });
 
   it('has no delete statement and no production S3 write', () => {

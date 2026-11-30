@@ -15,12 +15,19 @@
  */
 
 import { createHash } from 'node:crypto';
-import { gunzipSync, gzipSync } from 'node:zlib';
-import type { AcqArchiveStore } from '@/lib/acquisition/archive';
+import { gunzipSync, gzipSync, type ZlibOptions } from 'node:zlib';
+import { AcqObjectTooLargeError, type AcqArchiveStore } from '@/lib/acquisition/archive';
 import { idToken } from '@/lib/acquisition/keys';
 
 export const ACQ_LEDGER_COLD_VERSION = 'acq-ledger-cold.v1';
 export const ACQ_LEDGER_COLD_PREFIX = 'ops-ledger/version=acq-ledger-cold.v1/';
+/** Refuse a cold object whose compressed bytes exceed this. A ledger row is a few kilobytes. */
+export const ACQ_LEDGER_COLD_MAX_BYTES = 256 * 1024;
+/**
+ * Refuse gzip that expands past this. The compressed cap does not stop a small
+ * bomb. This limit is only for cold ledger metadata, not provider archives.
+ */
+export const ACQ_LEDGER_COLD_MAX_UNCOMPRESSED_BYTES = 1024 * 1024;
 
 const HEX64 = /^[0-9a-f]{64}$/;
 const ARCHIVE_STATUSES = new Set(['pending', 'archived', 'archive_failed', 'immutability_conflict']);
@@ -216,13 +223,22 @@ export type ColdRecordRead =
 
 export async function readAcquisitionColdRecord(store: AcqArchiveStore, requestId: string): Promise<ColdRecordRead> {
   const key = acquisitionColdKey(requestId);
-  const obj = await store.get(key);
+  let obj: { body: Buffer; metadata: Record<string, string> } | null;
+  try {
+    obj = await store.get(key, { maxBytes: ACQ_LEDGER_COLD_MAX_BYTES });
+  } catch (err) {
+    if (err instanceof AcqObjectTooLargeError) return { status: 'invalid_metadata', key };
+    throw err;
+  }
   if (!obj) return { status: 'not_found', key };
+  if (obj.body.length > ACQ_LEDGER_COLD_MAX_BYTES) return { status: 'invalid_metadata', key };
   const metaSha = obj.metadata['ledger-sha256'];
   if (!metaSha) return { status: 'missing_metadata', key };
   let parsed: Record<string, unknown>;
   try {
-    parsed = JSON.parse(gunzipSync(obj.body).toString('utf8')) as Record<string, unknown>;
+    parsed = JSON.parse(
+      gunzipSync(obj.body, { maxOutputLength: ACQ_LEDGER_COLD_MAX_UNCOMPRESSED_BYTES }).toString('utf8')
+    ) as Record<string, unknown>;
   } catch {
     return { status: 'invalid_metadata', key };
   }
@@ -259,7 +275,7 @@ export async function publishAcquisitionColdRecord(
   const key = acquisitionColdKey(canonical.record.request_id);
   const put = await store.putIfAbsent({
     key,
-    body: gzipSync(Buffer.from(canonical.canonical, 'utf8'), { mtime: 0 }),
+    body: gzipSync(Buffer.from(canonical.canonical, 'utf8'), { mtime: 0 } as ZlibOptions & { mtime: number }),
     metadata: {
       'ledger-sha256': canonical.sha256,
       'request-id': canonical.record.request_id,

@@ -1,10 +1,12 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
-import { gunzipSync, gzipSync } from 'node:zlib';
+import { gunzipSync, gzipSync, type ZlibOptions } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
 import { archiveEnvelope, InMemoryAcqArchiveStore, type AcqArchiveStore } from '@/lib/acquisition/archive';
 import { captureFetch } from '@/lib/acquisition/capture';
 import {
+  ACQ_LEDGER_COLD_MAX_BYTES,
+  ACQ_LEDGER_COLD_MAX_UNCOMPRESSED_BYTES,
   acquisitionColdKey,
   canonicalizeAcquisitionColdRecord,
   publishAcquisitionColdRecord,
@@ -32,9 +34,9 @@ function watching(store: AcqArchiveStore): AcqArchiveStore & { gets: string[] } 
     gets,
     putIfAbsent: (input) => store.putIfAbsent(input),
     head: (key) => store.head(key),
-    async get(key: string) {
+    async get(key: string, options?: { maxBytes?: number }) {
       gets.push(key);
-      return store.get(key);
+      return store.get(key, options);
     },
   };
 }
@@ -191,7 +193,7 @@ describe('cold acquisition ledger and replay', () => {
     expect((await readAcquisitionColdRecord(published, record.request_id)).status).toBe('invalid_metadata');
 
     const other = new InMemoryAcqArchiveStore();
-    const body = gzipSync(Buffer.from(JSON.stringify({ schema_version: 'acq-ledger-cold.v0', request_id: record.request_id })), { mtime: 0 });
+    const body = gzipSync(Buffer.from(JSON.stringify({ schema_version: 'acq-ledger-cold.v0', request_id: record.request_id })), { mtime: 0 } as ZlibOptions & { mtime: number });
     await other.putIfAbsent({
       key,
       body,
@@ -237,5 +239,50 @@ describe('cold acquisition ledger and replay', () => {
     await publishAcquisitionColdRecord(store, record);
     expect(store.objects.size).toBe(before + 1);
     expect(store.objects.has(record.s3_key)).toBe(true);
+  });
+
+  it('refuses an oversized compressed cold object before gunzip', async () => {
+    const store = new InMemoryAcqArchiveStore();
+    const requestId = 'limit-compressed-0001';
+    const key = acquisitionColdKey(requestId);
+    store.objects.set(key, {
+      body: Buffer.alloc(ACQ_LEDGER_COLD_MAX_BYTES + 1),
+      metadata: { 'ledger-sha256': 'ab'.repeat(32) },
+      contentType: 'application/json',
+      contentEncoding: 'gzip',
+    });
+    expect((await readAcquisitionColdRecord(store, requestId)).status).toBe('invalid_metadata');
+  });
+
+  it('refuses a small gzip bomb and still reads a normal cold object', async () => {
+    const bomb = new InMemoryAcqArchiveStore();
+    const requestId = 'limit-bomb-0001';
+    const key = acquisitionColdKey(requestId);
+    const inflated = Buffer.alloc(ACQ_LEDGER_COLD_MAX_UNCOMPRESSED_BYTES + 64, 0x61);
+    const body = gzipSync(inflated, { mtime: 0 } as ZlibOptions & { mtime: number });
+    expect(body.length).toBeLessThan(ACQ_LEDGER_COLD_MAX_BYTES);
+    bomb.objects.set(key, {
+      body,
+      metadata: { 'ledger-sha256': 'cd'.repeat(32) },
+      contentType: 'application/json',
+      contentEncoding: 'gzip',
+    });
+    expect((await readAcquisitionColdRecord(bomb, requestId)).status).toBe('invalid_metadata');
+
+    const { store, record } = await archivedAttempt();
+    expect((await publishAcquisitionColdRecord(store, record)).status).toBe('created');
+    expect((await readAcquisitionColdRecord(store, record.request_id)).status).toBe('ok');
+  });
+
+  it('returns invalid_metadata for corrupt compressed bytes', async () => {
+    const store = new InMemoryAcqArchiveStore();
+    const requestId = 'limit-corrupt-0001';
+    store.objects.set(acquisitionColdKey(requestId), {
+      body: Buffer.from('this is not gzip'),
+      metadata: { 'ledger-sha256': 'ef'.repeat(32) },
+      contentType: 'application/json',
+      contentEncoding: 'gzip',
+    });
+    expect((await readAcquisitionColdRecord(store, requestId)).status).toBe('invalid_metadata');
   });
 });
