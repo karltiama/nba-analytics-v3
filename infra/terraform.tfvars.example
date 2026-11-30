@@ -163,6 +163,10 @@ player_props_lambda_env = {
   DATA_MODE           = "replay"
   OFFSEASON_MODE      = "1"
   CRON_DRY_RUN        = "1"
+  # Worker publication only. Unset or postgres keeps current-table writes and the larger reservation.
+  # Production terraform.tfvars sets s3_current_board so a later apply cannot drop the deployed mode.
+  # This does not enable player_props schedules, the SQS mapping, or CURRENT_PROPS_SOURCE.
+  PROPS_PUBLICATION_MODE = "s3_current_board"
   # INCLUDE_TOMORROW   = "true"
   # Optional: override defaults from infra/lambda.tf for raw payload capture policy.
   # STORE_PROP_RAW_JSON       = "false"
