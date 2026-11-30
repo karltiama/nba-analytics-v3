@@ -9,6 +9,8 @@ import {
   STORAGE_IT_PG_PORT,
   STORAGE_IT_S3_ENDPOINT,
   StorageItConfigError,
+  STORAGE_BENCH_BUCKET,
+  assertStorageBenchConfig,
   assertStorageItConfig,
   createStorageItPgClient,
   createStorageItS3Client,
@@ -53,6 +55,21 @@ afterEach(() => {
 describe('storage integration guard', () => {
   it('accepts only the isolated loopback settings', () => {
     expect(() => assertStorageItConfig(config())).not.toThrow();
+    expect(() => assertStorageItConfig(config({ pgDatabase: 'court_context_storage_bench_vacuum', s3Bucket: STORAGE_BENCH_BUCKET }))).toThrow(StorageItConfigError);
+  });
+
+  it('accepts a benchmark database only when the benchmark flag is set', () => {
+    const bench = config({ pgDatabase: 'court_context_storage_bench_vacuum', s3Bucket: STORAGE_BENCH_BUCKET });
+    const previous = process.env.COURT_CONTEXT_STORAGE_BENCH;
+    delete process.env.COURT_CONTEXT_STORAGE_BENCH;
+    expect(() => assertStorageBenchConfig(bench)).toThrow(/not enabled/);
+    process.env.COURT_CONTEXT_STORAGE_BENCH = '1';
+    expect(() => assertStorageBenchConfig(bench)).not.toThrow();
+    expect(() => assertStorageBenchConfig(config({ pgDatabase: 'court_context_storage_bench_other', s3Bucket: STORAGE_BENCH_BUCKET }))).toThrow(StorageItConfigError);
+    expect(() => assertStorageBenchConfig(config({ pgDatabase: 'court_context_storage_bench_vacuum', s3Bucket: 'nba-analytics-data-260029269390' }))).toThrow(StorageItConfigError);
+    expect(() => assertStorageBenchConfig(config({ pgHost: 'db.mbubzxjglvhaxikdghqb.supabase.co', pgDatabase: 'court_context_storage_bench_vacuum', s3Bucket: STORAGE_BENCH_BUCKET }))).toThrow(StorageItConfigError);
+    if (previous == null) delete process.env.COURT_CONTEXT_STORAGE_BENCH;
+    else process.env.COURT_CONTEXT_STORAGE_BENCH = previous;
   });
 
   it.each([

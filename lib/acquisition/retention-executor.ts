@@ -21,7 +21,7 @@
 import type { AcqArchiveStore } from '@/lib/acquisition/archive';
 import { canonicalizeAcquisitionColdRecord, publishAcquisitionColdRecord } from '@/lib/acquisition/cold-ledger';
 import { verifyColdAcquisition } from '@/lib/acquisition/cold-verify';
-import { lookupAcquisitionRequest, type AcqLedgerLookupClient } from '@/lib/acquisition/ledger-lookup';
+import { isIncompleteAcquisitionRecord, lookupAcquisitionRequest, type AcqLedgerLookupClient } from '@/lib/acquisition/ledger-lookup';
 import { resolveAcquisitionReplay } from '@/lib/acquisition/replay';
 import {
   ACQUISITION_DRY_RUN_SELECT_SQL,
@@ -35,7 +35,13 @@ import {
   suspectedCredential,
   type RetentionManifest,
 } from '@/lib/acquisition/retention-manifest';
-import { assertStorageItConfig, type StorageItConfig } from '@/lib/acquisition/storage-it';
+import {
+  STORAGE_BENCH_BUCKET,
+  assertStorageBenchConfig,
+  assertStorageItConfig,
+  isStorageBenchDatabase,
+  type StorageItConfig,
+} from '@/lib/acquisition/storage-it';
 
 export class RetentionExecutionError extends Error {
   constructor(message: string) {
@@ -74,7 +80,8 @@ type SqlClient = AcqLedgerLookupClient & {
 };
 
 function requireOptIn(config: StorageItConfig) {
-  assertStorageItConfig(config);
+  if (isStorageBenchDatabase(config.pgDatabase) || config.s3Bucket === STORAGE_BENCH_BUCKET) assertStorageBenchConfig(config);
+  else assertStorageItConfig(config);
   if (process.env.COURT_CONTEXT_STORAGE_IT !== '1') {
     throw new RetentionExecutionError('retention execution is not enabled');
   }
@@ -132,7 +139,16 @@ export async function runIsolatedAcquisitionRetention(input: {
       const requestId = String(row.request_id);
       if (report.deletedIds.includes(requestId)) continue;
       considered += 1;
-      const record = await lookupAcquisitionRequest(input.reader, requestId);
+      let record;
+      try {
+        record = await lookupAcquisitionRequest(input.reader, requestId);
+      } catch (err) {
+        if (isIncompleteAcquisitionRecord(err)) {
+          report.blocked.push({ id: requestId, reason: 'incomplete_metadata' });
+          continue;
+        }
+        throw err;
+      }
       if (!record) {
         report.blocked.push({ id: requestId, reason: 'missing_row' });
         continue;

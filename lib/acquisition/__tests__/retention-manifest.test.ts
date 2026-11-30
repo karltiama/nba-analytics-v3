@@ -97,4 +97,75 @@ describe('retention manifest', () => {
     if (previous == null) delete process.env.COURT_CONTEXT_STORAGE_IT;
     else process.env.COURT_CONTEXT_STORAGE_IT = previous;
   });
+
+  it('blocks an incomplete stored row and rethrows a failed lookup', async () => {
+    const previous = process.env.COURT_CONTEXT_STORAGE_IT;
+    process.env.COURT_CONTEXT_STORAGE_IT = '1';
+    const config = {
+      pgHost: '127.0.0.1',
+      pgPort: 55432,
+      pgDatabase: 'court_context_storage_it',
+      pgUser: 'storage_it',
+      pgPassword: 'local-owner-secret',
+      pgIngestUser: 'court_context_ingest',
+      pgIngestPassword: 'local-ingest-secret',
+      pgRetentionUser: 'court_context_retention',
+      pgRetentionPassword: 'local-retention-secret',
+      s3Endpoint: 'http://127.0.0.1:9000',
+      s3Bucket: 'court-context-storage-it',
+      s3AccessKeyId: 'storageitkey',
+      s3SecretAccessKey: 'storageitsecret',
+      psqlBin: '/usr/bin/psql',
+    } satisfies StorageItConfig;
+    const store = { async putIfAbsent() { return 'created' as const; }, async head() { return null; }, async get() { return null; } };
+    const retention = { async query() { throw new Error('retention was called'); } };
+    try {
+      const blocked = await runIsolatedAcquisitionRetention({
+        config,
+        reader: {
+          async query(sql: string) {
+            if (sql.includes('to_char')) return { rows: [{ request_id: 'pending-1', envelope_sha256: null }] };
+            return { rows: [{ request_id: 'pending-1', pinned_by_foreign_key: false, referenced_by_parent: false }] };
+          },
+        },
+        retention,
+        store,
+        maxBatches: 1,
+      });
+      expect(blocked.blocked).toEqual([{ id: 'pending-1', reason: 'incomplete_metadata' }]);
+      expect(blocked.deletedIds).toEqual([]);
+
+      await expect(
+        runIsolatedAcquisitionRetention({
+          config,
+          reader: {
+            async query(sql: string) {
+              if (sql.includes('to_char')) throw Object.assign(new Error('permission denied for table acquisition_requests'), { code: '42501' });
+              return { rows: [{ request_id: 'req-1', pinned_by_foreign_key: false, referenced_by_parent: false }] };
+            },
+          },
+          retention,
+          store,
+          maxBatches: 1,
+        })
+      ).rejects.toThrow(/acquisition ledger lookup failed/);
+
+      await expect(
+        runIsolatedAcquisitionRetention({
+          config,
+          reader: {
+            async query() {
+              return { rows: [{ request_id: 'not a token', pinned_by_foreign_key: false, referenced_by_parent: false }] };
+            },
+          },
+          retention,
+          store,
+          maxBatches: 1,
+        })
+      ).rejects.toThrow(/invalid request_id/);
+    } finally {
+      if (previous == null) delete process.env.COURT_CONTEXT_STORAGE_IT;
+      else process.env.COURT_CONTEXT_STORAGE_IT = previous;
+    }
+  });
 });

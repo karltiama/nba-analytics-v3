@@ -22,6 +22,16 @@ export const STORAGE_IT_PG_PORT = 55432;
 export const STORAGE_IT_PG_DATABASE = 'court_context_storage_it';
 export const STORAGE_IT_S3_ENDPOINT = 'http://127.0.0.1:9000';
 export const STORAGE_IT_BUCKET = 'court-context-storage-it';
+export const STORAGE_BENCH_BUCKET = 'court-context-storage-bench';
+export const STORAGE_BENCH_DATABASES = [
+  'court_context_storage_bench_ingest',
+  'court_context_storage_bench_retain',
+  'court_context_storage_bench_vacuum',
+] as const;
+
+export function isStorageBenchDatabase(name: string): name is (typeof STORAGE_BENCH_DATABASES)[number] {
+  return (STORAGE_BENCH_DATABASES as readonly string[]).includes(name);
+}
 
 const PRODUCTION_MARKER = /supabase\.(com|co)|amazonaws\.com|nba-analytics-data-260029269390|pooler\.supabase/i;
 
@@ -54,8 +64,7 @@ function required(value: string | undefined, field: string): string {
   return value.trim();
 }
 
-/** Throws before any socket is opened. */
-export function assertStorageItConfig(input: StorageItConfig): void {
+function assertIsolated(input: StorageItConfig, database: string, bucket: string): void {
   const fields: Record<string, string> = {
     pgHost: input.pgHost,
     pgDatabase: input.pgDatabase,
@@ -78,14 +87,28 @@ export function assertStorageItConfig(input: StorageItConfig): void {
   }
   if (input.pgHost !== STORAGE_IT_PG_HOST) throw new StorageItConfigError('postgres host is not the isolated loopback');
   if (input.pgPort !== STORAGE_IT_PG_PORT) throw new StorageItConfigError('postgres port is not 55432');
-  if (input.pgDatabase !== STORAGE_IT_PG_DATABASE) throw new StorageItConfigError('postgres database is not the isolated database');
+  if (input.pgDatabase !== database) throw new StorageItConfigError('postgres database is not the isolated database');
   if (input.s3Endpoint !== STORAGE_IT_S3_ENDPOINT) throw new StorageItConfigError('s3 endpoint is not the isolated loopback');
-  if (input.s3Bucket !== STORAGE_IT_BUCKET) throw new StorageItConfigError('s3 bucket is not the isolated bucket');
+  if (input.s3Bucket !== bucket) throw new StorageItConfigError('s3 bucket is not the isolated bucket');
   if (input.pgUser === input.pgIngestUser) throw new StorageItConfigError('ingest role must not be the cluster superuser');
   if (input.pgRetentionUser !== 'court_context_retention') throw new StorageItConfigError('retention role is not the dedicated executor');
   if (input.pgRetentionPassword === input.pgPassword || input.pgRetentionPassword === input.pgIngestPassword) {
     throw new StorageItConfigError('retention credential must be distinct');
   }
+}
+
+/** Throws before any socket is opened. */
+export function assertStorageItConfig(input: StorageItConfig): void {
+  assertIsolated(input, STORAGE_IT_PG_DATABASE, STORAGE_IT_BUCKET);
+}
+
+/** The benchmark flag and one of three exact database names. Production endpoints stay rejected. */
+export function assertStorageBenchConfig(input: StorageItConfig): void {
+  if (process.env.COURT_CONTEXT_STORAGE_BENCH !== '1') throw new StorageItConfigError('benchmark execution is not enabled');
+  if (!isStorageBenchDatabase(input.pgDatabase)) {
+    throw new StorageItConfigError('postgres database is not the benchmark database');
+  }
+  assertIsolated(input, input.pgDatabase, STORAGE_BENCH_BUCKET);
 }
 
 /** Reads the dedicated file only. Process environment is not a credential source. */

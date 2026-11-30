@@ -22,6 +22,11 @@ export class AcquisitionLedgerLookupError extends Error {
   }
 }
 
+/** A stored row that cannot form a cold record. Query and permission failures use a different message. */
+export function isIncompleteAcquisitionRecord(err: unknown): err is AcquisitionLedgerLookupError {
+  return err instanceof AcquisitionLedgerLookupError && err.message.startsWith('invalid ') && err.message !== 'invalid request_id';
+}
+
 export type AcqLedgerLookupClient = {
   query(sql: string, params?: readonly unknown[]): Promise<{ rows: readonly Record<string, unknown>[] }>;
 };
