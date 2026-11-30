@@ -331,6 +331,11 @@ export async function runLambdaGameStatusSync(
         archiveStore,
         ledger,
         rawPrefix: (env.NBA_RAW_PREFIX ?? '').trim() || undefined,
+        lookupClient: pool
+          ? {
+              query: (sql, params) => pool!.query(sql, params as never[]),
+            }
+          : undefined,
       });
     }
 
