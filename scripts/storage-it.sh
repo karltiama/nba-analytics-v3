@@ -72,6 +72,8 @@ PGUSER=storage_it
 PGPASSWORD=${owner_pw}
 PG_INGEST_USER=court_context_ingest
 PG_INGEST_PASSWORD=${ingest_pw}
+PG_RETENTION_USER=court_context_retention
+PG_RETENTION_PASSWORD=$(write_secret)
 S3_ENDPOINT=http://127.0.0.1:9000
 S3_BUCKET=court-context-storage-it
 S3_ACCESS_KEY_ID=storageit
@@ -82,6 +84,12 @@ EOF
       unset owner_pw ingest_pw minio_pw
     fi
     [ -f "$ENV_FILE" ] || fail "missing $ENV_FILE"
+    if ! grep -q '^PG_RETENTION_PASSWORD=' "$ENV_FILE"; then
+      retention_pw="$(write_secret)"
+      umask 077
+      printf '\nPG_RETENTION_USER=court_context_retention\nPG_RETENTION_PASSWORD=%s\n' "$retention_pw" >> "$ENV_FILE"
+      unset retention_pw
+    fi
     start_ms="$(ms)"
     "$PG_BIN/pg_ctl" -D "$PG" -l "$ROOT/pg.log" status >/dev/null 2>&1 || "$PG_BIN/pg_ctl" -D "$PG" -l "$ROOT/pg.log" start
     # shellcheck disable=SC1090

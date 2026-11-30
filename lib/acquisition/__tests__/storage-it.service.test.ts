@@ -282,7 +282,7 @@ service('isolated storage services', () => {
          FROM pg_constraint
          WHERE conrelid = 'raw.acquisition_requests'::regclass AND contype = 'f'`
       );
-      expect(constraints.rows).toEqual([]);
+      expect(constraints.rows.map((row) => row.name)).toEqual(['acquisition_requests_parent_fk']);
     });
   });
 

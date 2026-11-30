@@ -40,6 +40,8 @@ export type StorageItConfig = {
   pgPassword: string;
   pgIngestUser: string;
   pgIngestPassword: string;
+  pgRetentionUser: string;
+  pgRetentionPassword: string;
   s3Endpoint: string;
   s3Bucket: string;
   s3AccessKeyId: string;
@@ -61,6 +63,8 @@ export function assertStorageItConfig(input: StorageItConfig): void {
     pgPassword: input.pgPassword,
     pgIngestUser: input.pgIngestUser,
     pgIngestPassword: input.pgIngestPassword,
+    pgRetentionUser: input.pgRetentionUser,
+    pgRetentionPassword: input.pgRetentionPassword,
     s3Endpoint: input.s3Endpoint,
     s3Bucket: input.s3Bucket,
     s3AccessKeyId: input.s3AccessKeyId,
@@ -78,6 +82,10 @@ export function assertStorageItConfig(input: StorageItConfig): void {
   if (input.s3Endpoint !== STORAGE_IT_S3_ENDPOINT) throw new StorageItConfigError('s3 endpoint is not the isolated loopback');
   if (input.s3Bucket !== STORAGE_IT_BUCKET) throw new StorageItConfigError('s3 bucket is not the isolated bucket');
   if (input.pgUser === input.pgIngestUser) throw new StorageItConfigError('ingest role must not be the cluster superuser');
+  if (input.pgRetentionUser !== 'court_context_retention') throw new StorageItConfigError('retention role is not the dedicated executor');
+  if (input.pgRetentionPassword === input.pgPassword || input.pgRetentionPassword === input.pgIngestPassword) {
+    throw new StorageItConfigError('retention credential must be distinct');
+  }
 }
 
 /** Reads the dedicated file only. Process environment is not a credential source. */
@@ -102,6 +110,8 @@ export function loadStorageItEnv(filePath: string): StorageItConfig {
     pgPassword: required(vars.get('PGPASSWORD'), 'PGPASSWORD'),
     pgIngestUser: required(vars.get('PG_INGEST_USER'), 'PG_INGEST_USER'),
     pgIngestPassword: required(vars.get('PG_INGEST_PASSWORD'), 'PG_INGEST_PASSWORD'),
+    pgRetentionUser: required(vars.get('PG_RETENTION_USER'), 'PG_RETENTION_USER'),
+    pgRetentionPassword: required(vars.get('PG_RETENTION_PASSWORD'), 'PG_RETENTION_PASSWORD'),
     s3Endpoint: required(vars.get('S3_ENDPOINT'), 'S3_ENDPOINT'),
     s3Bucket: required(vars.get('S3_BUCKET'), 'S3_BUCKET'),
     s3AccessKeyId: required(vars.get('S3_ACCESS_KEY_ID'), 'S3_ACCESS_KEY_ID'),
@@ -125,14 +135,20 @@ export function createStorageItS3Client(config: StorageItConfig): S3Client {
   });
 }
 
-export function createStorageItPgClient(config: StorageItConfig, user: 'owner' | 'ingest' = 'owner'): pg.Client {
+export function createStorageItPgClient(config: StorageItConfig, user: 'owner' | 'ingest' | 'retention' = 'owner'): pg.Client {
   assertStorageItConfig(config);
+  const login =
+    user === 'owner'
+      ? { user: config.pgUser, password: config.pgPassword }
+      : user === 'ingest'
+        ? { user: config.pgIngestUser, password: config.pgIngestPassword }
+        : { user: config.pgRetentionUser, password: config.pgRetentionPassword };
   return new pg.Client({
     host: config.pgHost,
     port: config.pgPort,
     database: config.pgDatabase,
-    user: user === 'owner' ? config.pgUser : config.pgIngestUser,
-    password: user === 'owner' ? config.pgPassword : config.pgIngestPassword,
+    user: login.user,
+    password: login.password,
     ssl: false,
   });
 }
@@ -148,6 +164,8 @@ const SCHEMA_FILES = [
   'db/schemas/MIGRATION_acquisition_requests.sql',
   'db/schemas/MIGRATION_display_scoreboard.sql',
   'db/schemas/MIGRATION_display_scoreboard_odds.sql',
+  'db/schemas/MIGRATION_acquisition_parent_fk.sql',
+  'db/schemas/MIGRATION_acquisition_retention_executor.sql',
 ] as const;
 
 /** Applies the existing acquisition and display migrations. Does not edit them. */
@@ -173,6 +191,8 @@ export async function ensureStorageItSchema(config: StorageItConfig, repoRoot: s
     if (!row || !row.version.startsWith('17.') || row.database !== config.pgDatabase || row.addr !== config.pgHost || Number(row.port) !== config.pgPort || row.listen !== config.pgHost) {
       throw new StorageItConfigError('connected server is not the isolated PostgreSQL 17 cluster');
     }
+    // Two test files apply this schema at once. The lock keeps CREATE OR REPLACE from colliding.
+    await client.query('SELECT pg_advisory_lock($1)', [874213]);
     await client.query(`
       CREATE SCHEMA IF NOT EXISTS raw;
       DO $$ BEGIN
@@ -207,11 +227,22 @@ export async function ensureStorageItSchema(config: StorageItConfig, repoRoot: s
       END $$;
     `);
     await client.query(`SELECT set_config('storage_it.ingest_password', '', false)`);
+    await client.query(`SELECT set_config('storage_it.retention_password', $1, false)`, [config.pgRetentionPassword]);
+    await client.query(`
+      DO $$
+      DECLARE
+        retention_password text := current_setting('storage_it.retention_password');
+      BEGIN
+        EXECUTE format('ALTER ROLE court_context_retention PASSWORD %L', retention_password);
+      END $$;
+    `);
+    await client.query(`SELECT set_config('storage_it.retention_password', '', false)`);
     await client.query('GRANT USAGE ON SCHEMA raw, display TO court_context_ingest');
     await client.query('GRANT SELECT, INSERT, UPDATE ON TABLE raw.acquisition_requests TO court_context_ingest');
     await client.query('REVOKE DELETE ON TABLE raw.acquisition_requests FROM court_context_ingest');
     await client.query('REVOKE ALL ON SCHEMA raw FROM storage_it_noread');
     await client.query('REVOKE ALL ON TABLE raw.acquisition_requests FROM storage_it_noread');
+    await client.query('SELECT pg_advisory_unlock($1)', [874213]);
   } finally {
     await client.end();
   }

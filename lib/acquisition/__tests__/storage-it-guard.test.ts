@@ -27,6 +27,8 @@ function config(overrides: Partial<StorageItConfig> = {}): StorageItConfig {
     pgPassword: 'local-owner-secret',
     pgIngestUser: 'court_context_ingest',
     pgIngestPassword: 'local-ingest-secret',
+    pgRetentionUser: 'court_context_retention',
+    pgRetentionPassword: 'local-retention-secret',
     s3Endpoint: STORAGE_IT_S3_ENDPOINT,
     s3Bucket: STORAGE_IT_BUCKET,
     s3AccessKeyId: 'storageitkey',
@@ -66,6 +68,8 @@ describe('storage integration guard', () => {
     ['empty owner password', { pgPassword: '' }],
     ['empty s3 secret', { s3SecretAccessKey: '' }],
     ['ingest user is the superuser', { pgIngestUser: 'storage_it' }],
+    ['retention role renamed', { pgRetentionUser: 'storage_it' }],
+    ['retention password reused', { pgRetentionPassword: 'local-owner-secret' }],
   ])('refuses %s before a client exists', (_name, overrides) => {
     const bad = config(overrides);
     expect(() => assertStorageItConfig(bad)).toThrow(StorageItConfigError);
@@ -88,6 +92,8 @@ describe('storage integration guard', () => {
           'PGPASSWORD=local-owner-secret',
           'PG_INGEST_USER=court_context_ingest',
           'PG_INGEST_PASSWORD=local-ingest-secret',
+          'PG_RETENTION_USER=court_context_retention',
+          'PG_RETENTION_PASSWORD=local-retention-secret',
           'S3_ENDPOINT=http://127.0.0.1:9000',
           'S3_BUCKET=court-context-storage-it',
           'S3_ACCESS_KEY_ID=storageitkey',
