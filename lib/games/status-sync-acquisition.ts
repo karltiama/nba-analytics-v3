@@ -7,6 +7,10 @@
  *
  * Strict fail-closed: ARCHIVE_FAILED, IMMUTABILITY_CONFLICT, or any ledger failure sets
  * `acquisition.blockedReason`; runGameStatusSync then writes nothing for the whole cycle.
+ *
+ * GAME_STATUS_REUSE_IDENTICAL_ARCHIVE=1 may point a game-status page at an existing
+ * archived row when the fresh body hash matches. The provider request still runs.
+ * Scoreboard callers of createAcquiringBdlFetch never take that branch.
  */
 
 import {
@@ -29,6 +33,13 @@ import { fetchBdlLive, type LiveRateLimitStore } from '@/lib/balldontlie/live-ra
 import type { ProviderGame, StatusSyncFetchPage, StatusSyncPageAcquisition } from './status-sync';
 import type { StatusSyncQueryPlan } from './status-sync-query';
 import { statusSyncFetchErrorResult } from './status-sync-fetch';
+import {
+  loadRecentArchivedAttempts,
+  reuseIdenticalArchivedAttempt,
+  reuseIdenticalArchiveEnabled,
+  type AcqLookupClient,
+  type RecentArchivedAttempt,
+} from './status-sync-archive-reuse';
 
 export const GAME_STATUS_SYNC_COLLECTOR = { name: 'game-status-sync', version: 'data2e1.v1' } as const;
 export const GAME_STATUS_SYNC_PROVIDER = 'balldontlie';
@@ -50,6 +61,11 @@ export type StatusSyncAcquisitionDeps = {
   /** Scheduler/controller time when the invocation carries one; never back-filled. */
   controllerEnqueuedAt?: string | null;
   logger?: Pick<Console, 'error'>;
+  /**
+   * Present on the game-status Lambda. Unused unless the reuse flag is exactly "1"
+   * and the caller is the game-status collector. Scoreboard does not pass it.
+   */
+  lookupClient?: AcqLookupClient;
 };
 
 type GamesPageJson = { data: ProviderGame[]; meta?: { next_cursor?: number | null } };
@@ -88,6 +104,47 @@ export function parseGamesPageBody(
 
 function errText(err: unknown): string {
   return err instanceof Error ? `${err.name}: ${err.message}` : String(err);
+}
+
+function logAcquisition(fields: Record<string, unknown>): void {
+  console.log(JSON.stringify({ event: 'game_status_acquisition', ...fields }));
+}
+
+/**
+ * Game-status only. Returns null when the flag is off, the collector is not
+ * game-status, the lookup is missing, or the lookup throws. A null result
+ * keeps the existing insert-and-archive path.
+ */
+async function findReusableGameStatusAttempt(
+  deps: StatusSyncAcquisitionDeps,
+  identity: AcquiringCollectorIdentity,
+  fresh: {
+    provider: string;
+    endpointFamily: string;
+    scopeKind: string;
+    scopeId: string;
+    pageIndex: number;
+    bodySha256: string | null;
+    httpStatus: number | null;
+  }
+): Promise<RecentArchivedAttempt | null> {
+  if (!reuseIdenticalArchiveEnabled(deps.env)) return null;
+  if (identity.collector.name !== GAME_STATUS_SYNC_COLLECTOR.name) return null;
+  if (identity.endpointFamily !== GAME_STATUS_SYNC_ENDPOINT_FAMILY) return null;
+  if (!deps.lookupClient) {
+    logAcquisition({ phase: 'lookup_failed', reason: 'lookup_not_configured' });
+    return null;
+  }
+  try {
+    const recent = await loadRecentArchivedAttempts(deps.lookupClient, {
+      provider: fresh.provider,
+      endpointFamily: fresh.endpointFamily,
+    });
+    return reuseIdenticalArchivedAttempt(fresh, recent);
+  } catch (err) {
+    logAcquisition({ phase: 'lookup_failed', reason: errText(err) });
+    return null;
+  }
 }
 
 /** What the archive envelope needs from the caller's query; StatusSyncPageContext satisfies it. */
@@ -187,9 +244,51 @@ export function createAcquiringBdlFetch(
 
     const window: [string, string] | null =
       ctx.plan.startDate && ctx.plan.endDate ? [ctx.plan.startDate, ctx.plan.endDate] : null;
+    const reuseEnabled =
+      reuseIdenticalArchiveEnabled(deps.env) &&
+      identity.collector.name === GAME_STATUS_SYNC_COLLECTOR.name &&
+      identity.endpointFamily === GAME_STATUS_SYNC_ENDPOINT_FAMILY;
     let parentRequestId: string | null = null;
+    let lastPersistence: 'created' | 'reused' | null = null;
     for (let i = 0; i < captures.length; i += 1) {
       const capture = captures[i];
+      const scopeId = queryScopeId(capture.request.path, capture.request.params);
+      if (reuseEnabled) {
+        logAcquisition({
+          phase: 'provider_fetched',
+          httpStatus: capture.response?.http_status ?? null,
+          scopeId,
+          pageIndex: ctx.pageIndex,
+        });
+        const reused =
+          capture.response?.http_status === 200
+            ? await findReusableGameStatusAttempt(deps, identity, {
+                provider: GAME_STATUS_SYNC_PROVIDER,
+                endpointFamily: identity.endpointFamily,
+                scopeKind: 'query',
+                scopeId,
+                pageIndex: ctx.pageIndex,
+                bodySha256: capture.response.body_sha256,
+                httpStatus: capture.response.http_status,
+              })
+            : null;
+        if (reused) {
+          evidence.requestIds.push(reused.request_id);
+          evidence.archiveStatuses.push('REUSED');
+          if (reused.s3_key) evidence.s3Keys.push(reused.s3_key);
+          parentRequestId = reused.request_id;
+          lastPersistence = 'reused';
+          logAcquisition({
+            phase: 'archive_reused',
+            requestId: reused.request_id,
+            s3Key: reused.s3_key,
+            scopeId,
+            pageIndex: ctx.pageIndex,
+          });
+          continue;
+        }
+      }
+
       const requestId = nextRequestId();
       evidence.requestIds.push(requestId);
 
@@ -211,7 +310,7 @@ export function createAcquiringBdlFetch(
           },
           scope: {
             kind: 'query',
-            scope_id: queryScopeId(capture.request.path, capture.request.params),
+            scope_id: scopeId,
             season: ctx.plan.targetSeason,
             season_type_requested: ctx.plan.seasonTypeRequested,
             date_window_et: window,
@@ -259,6 +358,16 @@ export function createAcquiringBdlFetch(
       }
       if (ledgerError) evidence.blockedReason ??= `ledger_write_failed: ${ledgerError}`;
       parentRequestId = requestId;
+      lastPersistence = 'created';
+      if (reuseEnabled) {
+        logAcquisition({
+          phase: 'archive_created',
+          requestId,
+          status: outcome.status,
+          scopeId,
+          pageIndex: ctx.pageIndex,
+        });
+      }
     }
 
     const last = captures.at(-1);
@@ -278,12 +387,16 @@ export function createAcquiringBdlFetch(
     }
 
     const parsed = parseGamesPageBody(last.response);
-    const lastRequestId = evidence.requestIds[evidence.requestIds.length - 1];
-    try {
-      await deps.ledger.recordParseResult(lastRequestId, parsed.ok, parsed.ok ? null : parsed.error);
-    } catch (err) {
-      evidence.blockedReason = `ledger_parse_result_failed: ${errText(err)}`;
-      return { status, ok: false, error: evidence.blockedReason, acquisition: evidence };
+    // A reused row already has parse_ok from the attempt that created it.
+    // Writing it again would touch the original archive clock's row for a later observation.
+    if (lastPersistence !== 'reused') {
+      const lastRequestId = evidence.requestIds[evidence.requestIds.length - 1];
+      try {
+        await deps.ledger.recordParseResult(lastRequestId, parsed.ok, parsed.ok ? null : parsed.error);
+      } catch (err) {
+        evidence.blockedReason = `ledger_parse_result_failed: ${errText(err)}`;
+        return { status, ok: false, error: evidence.blockedReason, acquisition: evidence };
+      }
     }
     if (!parsed.ok) {
       return { status, ok: true, parseError: parsed.error, acquisition: evidence };
