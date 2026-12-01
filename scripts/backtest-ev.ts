@@ -124,6 +124,42 @@ interface BetResult {
 }
 
 async function main() {
+  if (process.env.HISTORICAL_PROPS_SOURCE === 'restoration' || process.env.HISTORICAL_PROPS_SOURCE === 's3_finalized' || process.env.HISTORICAL_PROPS_SOURCE === 's3_historical') {
+    const { scorePreservedClosings } = await import('../lib/historical/props-restoration-eval');
+    const { loadRelationalOutcomes, outcomeReaderMode } = await import('../lib/historical/props-outcome-loader');
+    const fixturePath = process.env.HISTORICAL_BACKTEST_FIXTURE;
+    const outcomeSource = outcomeReaderMode();
+    if (!fixturePath) {
+      console.log(JSON.stringify({
+        sampleComplete: false,
+        source: process.env.HISTORICAL_PROPS_SOURCE,
+        sourceCoverage: 'unavailable',
+        scored: 0,
+        excluded: [],
+        outcomeSource,
+        reason: outcomeSource === 'off' ? 'outcome_fixture_required' : 'archived_decisions_required',
+      }));
+      return;
+    }
+    const { readFileSync } = await import('node:fs');
+    const fixture = JSON.parse(readFileSync(fixturePath, 'utf8')) as { rows: Array<{ gameId: string }>; outcomes: never[] };
+    if (outcomeSource !== 'off') {
+      const { query: outcomeQuery } = await import('../lib/db');
+      fixture.outcomes = await loadRelationalOutcomes({
+        gameIds: fixture.rows.map((row) => row.gameId),
+        query: async (sql, params) => outcomeQuery(sql, [...params]),
+      }) as never[];
+    }
+    const scored = scorePreservedClosings(fixture);
+    console.log(JSON.stringify({
+      sampleComplete: scored.sampleComplete,
+      source: 'props-source-restoration.v1',
+      sourceCoverage: 'unavailable',
+      scored: scored.scored,
+      excluded: scored.excluded,
+    }));
+    return;
+  }
   console.log(`Fetching ${SAMPLE_SIZE} recent evaluated props...`);
 
   const evalUnits = await query<EvalUnit>(`

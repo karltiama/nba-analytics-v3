@@ -77,12 +77,26 @@ export type PaperSettlementResult = {
   examined: number;
   settled: number;
   skippedNoBoxScore: number;
+  skippedUnreconciled?: number;
+  skippedAmbiguous?: number;
+  skippedMissingLine?: number;
   errors?: string[];
 };
 
 export type PaperSettlementOptions = {
   /** When set, only that owner's open bets are settled. Cron omits this to settle all owners. */
   userId?: string | null;
+  /**
+   * When set, a bet settles only when the preserved closing line matches.
+   * A null decision clock is ambiguous and is not treated as a complete close.
+   */
+  confirmPreservedLine?: (bet: {
+    gameId: string;
+    playerId: string;
+    propType: string | null;
+    side: string | null;
+    lineValue: string | number | null;
+  }) => Promise<'preserved' | 'ambiguous' | 'missing'>;
 };
 
 /**
@@ -98,6 +112,9 @@ export async function runPaperSettlement(
 
   let settled = 0;
   let skipped = 0;
+  let skippedUnreconciled = 0;
+  let skippedAmbiguous = 0;
+  let skippedMissingLine = 0;
   const errors: string[] = [];
 
   for (const r of rows) {
@@ -113,6 +130,22 @@ export async function runPaperSettlement(
       r.pa != null ||
       r.pr != null ||
       r.ra != null;
+
+    if (options?.confirmPreservedLine) {
+      const verdict = await options.confirmPreservedLine({
+        gameId: r.game_id,
+        playerId: r.player_id,
+        propType: r.prop_type,
+        side: r.side,
+        lineValue: r.line_value,
+      });
+      if (verdict !== 'preserved') {
+        skippedUnreconciled += 1;
+        if (verdict === 'ambiguous') skippedAmbiguous += 1;
+        else skippedMissingLine += 1;
+        continue;
+      }
+    }
 
     if (!hasOutcome) {
       skipped++;
@@ -163,6 +196,7 @@ export async function runPaperSettlement(
     examined: rows.length,
     settled,
     skippedNoBoxScore: skipped,
+    ...(options?.confirmPreservedLine ? { skippedUnreconciled, skippedAmbiguous, skippedMissingLine } : {}),
     ...(errors.length ? { errors } : {}),
   };
 }

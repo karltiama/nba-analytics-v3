@@ -42,7 +42,11 @@ export type HistoricalUnavailableReason =
   | 'missing_archive'
   | 'unverifiable'
   | 'duplicate'
-  | 'unconfigured';
+  | 'unconfigured'
+  | 'corrupt'
+  | 'conflict'
+  | 'denied'
+  | 'unavailable';
 
 export type HistoricalUnavailableGame = {
   gameId: string;

@@ -1,6 +1,12 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { requireBettingAuth } from '@/lib/auth/require-betting-auth';
 import { query, queryOne } from '@/lib/db';
+import { historicalPropsSource } from '@/lib/props/s3-closing/source';
+import { selectHistoricalPopulation } from '@/lib/historical/props-historical-selection';
+import { readResearchArtifact } from '@/lib/historical/props-research-archive';
+import { configuredRestorationStore, loadRestorationGame, restorationEvalRows } from '@/lib/historical/props-restoration-product';
+import { scorePreservedClosings } from '@/lib/historical/props-restoration-eval';
+import { loadRelationalOutcomes } from '@/lib/historical/props-outcome-loader';
 
 const MAX_LIMIT = 500;
 
@@ -51,6 +57,17 @@ function buildWhere(sp: URLSearchParams): { sql: string; params: unknown[] } {
   return { sql, params };
 }
 
+async function relationalPlayerOutcomes(gameId: string) {
+  try {
+    return await loadRelationalOutcomes({
+      gameIds: [gameId],
+      query: async (sql, params) => query(sql, [...params]),
+    });
+  } catch {
+    return [];
+  }
+}
+
 function toNum(v: string | number | null | undefined): number | null {
   if (v == null) return null;
   const x = typeof v === 'number' ? v : Number(v);
@@ -70,14 +87,103 @@ export async function GET(request: NextRequest) {
 
   try {
     const sp = request.nextUrl.searchParams;
-    const includeMeta = sp.get('include_meta') === '1';
     let limit = parseInt(sp.get('limit') || '100', 10);
     if (Number.isNaN(limit)) limit = 100;
     limit = Math.min(Math.max(1, limit), MAX_LIMIT);
     let offset = parseInt(sp.get('offset') || '0', 10);
     if (Number.isNaN(offset)) offset = 0;
     offset = Math.max(0, offset);
-
+    if (historicalPropsSource() === 'restoration' || historicalPropsSource() === 's3_historical') {
+      const gameId = sp.get('game_id')?.trim() ?? '';
+      if (!/^[0-9]+$/.test(gameId)) {
+        return NextResponse.json({
+          error: 'Restoration research is game-scoped.',
+          code: 'GAME_REQUIRED',
+          rows: [],
+          meta: { totalMatching: 0, limit, offset: 0, sampleComplete: false, dateRange: { min: null, max: null } },
+        }, { status: 400 });
+      }
+      const store = configuredRestorationStore();
+      if (historicalPropsSource() === 's3_historical') {
+        if (!store) {
+          return NextResponse.json({ rows: [], meta: { totalMatching: 0, limit, offset, sampleComplete: false, reason: 'unconfigured', dateRange: { min: null, max: null } } });
+        }
+        const population = await selectHistoricalPopulation(store, gameId);
+        if (population === 'finalized') {
+          const research = await readResearchArtifact(store, gameId);
+          const outcomes = await relationalPlayerOutcomes(gameId);
+          const scored = scorePreservedClosings({
+            rows: research.artifact.closing.map((row) => ({
+              gameId: row.gameId,
+              playerId: row.playerId,
+              playerName: row.playerName,
+              sportsbook: row.sportsbook,
+              propType: row.propType,
+              side: row.side,
+              lineValue: Number(row.lineValue),
+              decisionAt: row.at,
+              decisionClock: row.clock,
+              oddsAmerican: row.oddsAmerican,
+              oddsDecimal: row.oddsDecimal == null ? null : Number(row.oddsDecimal),
+              impliedProbability: row.impliedProbability == null ? null : Number(row.impliedProbability),
+              origin: 'unknown_source_coverage' as const,
+            })),
+            outcomes,
+          });
+          const page = scored.rows.slice(offset, offset + limit);
+          return NextResponse.json({
+            rows: page,
+            meta: { totalMatching: scored.rows.length, limit, offset, sampleComplete: scored.sampleComplete, scored: scored.scored, excluded: scored.excluded, source: 'props-research.v1', dateRange: { min: null, max: null } },
+          });
+        }
+        if (population !== 'restoration') {
+          return NextResponse.json({ rows: [], meta: { totalMatching: 0, limit, offset, sampleComplete: false, reason: population, dateRange: { min: null, max: null } } });
+        }
+      }
+      const loaded = store ? await loadRestorationGame(store, gameId) : null;
+      const outcomes = loaded ? await relationalPlayerOutcomes(gameId) : [];
+      const evaluated = loaded ? restorationEvalRows(loaded.artifact, sp.get('prop_type')?.trim() || null, outcomes) : null;
+      const page = evaluated?.rows.slice(offset, offset + limit) ?? [];
+      return NextResponse.json({
+        rows: page.map((row) => ({
+          gameId: row.gameId,
+          playerId: row.playerId,
+          playerName: row.playerName,
+          gameDate: null,
+          sportsbook: row.sportsbook,
+          propType: row.propType,
+          side: row.side,
+          lineValue: row.lineValue,
+          decisionAt: row.decisionAt,
+          decisionClock: row.decisionClock,
+          oddsAmerican: row.oddsAmerican,
+          oddsDecimal: row.oddsDecimal,
+          impliedProbability: row.impliedProbability,
+          pregame: { close: { oddsAmerican: row.oddsAmerican, oddsDecimal: row.oddsDecimal, impliedProbability: row.impliedProbability } },
+          gameStartTime: null,
+          statActual: row.statActual,
+          betWon: row.betWon,
+          origin: row.origin,
+          decisionValid: row.decisionValid,
+          observationCoverage: row.observationCoverage,
+          timingEligible: row.timingEligible,
+          outcomeAvailable: row.outcomeAvailable,
+          exclusion: row.exclusion,
+        })),
+        meta: {
+          totalMatching: evaluated?.rows.length ?? 0,
+          limit,
+          offset,
+          sampleComplete: evaluated?.sampleComplete ?? false,
+          scored: evaluated?.scored ?? 0,
+          excluded: evaluated?.excluded ?? [],
+          ambiguousDecisionClocks: evaluated?.ambiguousDecisionClocks ?? 0,
+          sourceCoverage: 'unavailable',
+          dateRange: { min: null, max: null },
+        },
+      });
+    }
+    const includeMeta = sp.get('include_meta') === '1';
     const { sql: whereSql, params: whereParams } = buildWhere(sp);
 
     let totalMatching: number | null = null;

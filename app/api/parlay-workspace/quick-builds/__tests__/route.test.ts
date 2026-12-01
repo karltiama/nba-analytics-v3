@@ -2,10 +2,11 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { NextRequest, NextResponse } from 'next/server';
 import { QUICK_BUILD_PRICE_NOTICE, QuickBuildInputError } from '@/lib/quick-builds/types';
 
-const { requireBettingAuth, loadResearchQuickBuilds, query } = vi.hoisted(() => ({
+const { requireBettingAuth, loadResearchQuickBuilds, query, historicalPropsSource } = vi.hoisted(() => ({
   requireBettingAuth: vi.fn(),
   loadResearchQuickBuilds: vi.fn(),
   query: vi.fn(),
+  historicalPropsSource: vi.fn(() => 'postgres'),
 }));
 
 vi.mock('@/lib/auth/require-betting-auth', () => ({
@@ -15,6 +16,22 @@ vi.mock('@/lib/auth/require-betting-auth', () => ({
 vi.mock('@/lib/db', () => ({
   query: (...args: unknown[]) => query(...args),
   default: {},
+}));
+
+vi.mock('@/lib/props/s3-closing/source', () => ({
+  historicalPropsSource: () => historicalPropsSource(),
+}));
+
+vi.mock('@/lib/historical/props-restoration-product', () => ({
+  configuredRestorationStore: () => ({ get: async () => null }),
+  loadRestorationGame: async () => ({ artifact: { snapshots: { rows: [] } } }),
+  snapshotIdentities: () => [{ id: '6f1e8c2a-9b34-4d5e-8f70-123456789abc' }],
+  restorationQuickBuilds: (input: { observationIds: number }) => ({
+    status: 'empty',
+    builds: [],
+    limitations: ['Source coverage is unavailable. These rows are not a complete pregame research sample.'],
+    observationIds: input.observationIds,
+  }),
 }));
 
 vi.mock('@/lib/quick-builds/research-snapshot', async () => {
@@ -45,6 +62,7 @@ describe('GET /api/parlay-workspace/quick-builds', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     requireBettingAuth.mockResolvedValue(authed());
+    historicalPropsSource.mockReturnValue('postgres');
   });
 
   it('rejects an unauthenticated request', async () => {
@@ -306,5 +324,25 @@ describe('GET /api/parlay-workspace/quick-builds', () => {
     expect(short.status).toBe(400);
     expect(await short.json()).toMatchObject({ code: 'NEED_FOUR_GAMES' });
     expect(loadResearchQuickBuilds).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not replace live quick builds when the historical source is restoration', async () => {
+    historicalPropsSource.mockReturnValue('restoration');
+    loadResearchQuickBuilds.mockResolvedValue({ status: 'empty', builds: [] });
+    const response = await GET(ask('sportsbook=draftkings&preset=balanced'));
+    expect(response.status).toBe(200);
+    expect(loadResearchQuickBuilds).toHaveBeenCalledTimes(1);
+    expect(query).not.toHaveBeenCalled();
+  });
+
+  it('keeps an explicit restoration history request out of the live sample', async () => {
+    historicalPropsSource.mockReturnValue('restoration');
+    const response = await GET(ask('sportsbook=draftkings&preset=balanced&games=940001,940002&history=restoration'));
+    expect(response.status).toBe(200);
+    const body = await response.json();
+    expect(body.status).toBe('empty');
+    expect(body.limitations.join(' ')).toMatch(/not a complete pregame research sample/);
+    expect(loadResearchQuickBuilds).not.toHaveBeenCalled();
+    expect(query).not.toHaveBeenCalled();
   });
 });
