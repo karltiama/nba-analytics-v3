@@ -58,6 +58,7 @@ const DURABLE_AFTER_ARCHIVE = new Set([
 export type S3PublicationDeps = {
   admit?: typeof admitPropsInvocation;
   currentBoardStore?: CurrentPropsObjectStore;
+  fetchPlayerProps?: typeof fetchPlayerPropsForGame;
 };
 
 export type S3PublicationOutcome = { kind: 'success' | 'post_tip' | 'missing' };
@@ -251,7 +252,8 @@ export async function runS3CurrentPublication(input: {
     return { kind: 'success' };
 
     async function fetchAndPublish(): Promise<{ published: PublishResult; rowsFetched: number; rowsArchived: number }> {
-      const fetched = await fetchPlayerPropsForGame(env.apiKey, msg.bdlGameId, {
+      const fetchProps = input.deps?.fetchPlayerProps ?? fetchPlayerPropsForGame;
+      const fetched = await fetchProps(env.apiKey, msg.bdlGameId, {
         limiter: { deadlineMs: input.deadlineMs },
         onBeforeRequest: async () => {
           await reserveProviderAttempt(pool, msg.runId, msg.gameId);
