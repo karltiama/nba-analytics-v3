@@ -105,7 +105,7 @@ export const handler = async (
   let archiveGapCount = 0;
   let archiveFailedCount = 0;
 
-  await assertObservationClockSchema(pool);
+  if (publicationMode !== 's3_current_board') await assertObservationClockSchema(pool);
 
   for (const record of event.Records) {
     const msg = parseMessage(record.body);
