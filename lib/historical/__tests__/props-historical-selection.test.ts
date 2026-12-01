@@ -5,6 +5,7 @@ vi.hoisted(() => {
 });
 import { getPlayerPropsForExplorer } from '@/lib/betting/props-explorer-serving';
 import { selectHistoricalPopulation } from '@/lib/historical/props-historical-selection';
+import { discoverExactPointer, POINTER_DISCOVERY_MAX_KEYS } from '@/lib/historical/props-pointer-discovery';
 import { MemoryPropsObjectStore, PropsArchiveError, type PropsObjectStore } from '@/lib/historical/props-observation-archive';
 import { researchPointerKey } from '@/lib/historical/props-research-archive';
 import {
@@ -157,5 +158,58 @@ describe('one historical configuration', () => {
     expect(finalized.sourceTable).toBe('s3.props_research');
     expect(finalized.rows[0]?.lineValue).toBe(22.5);
     expect(finalized.rows[0]?.snapshotAt).toBe('2026-12-15T18:00:00.000Z');
+  });
+});
+
+describe('S3 pointer discovery', () => {
+  function client(objects: Map<string, string>, listDenied = false) {
+    return {
+      async send(command: { input?: { Prefix?: string; MaxKeys?: number } }) {
+        expect(command.input?.MaxKeys).toBe(POINTER_DISCOVERY_MAX_KEYS);
+        if (listDenied) {
+          throw Object.assign(new Error('AccessDenied'), { name: 'AccessDenied', $metadata: { httpStatusCode: 403 } });
+        }
+        const prefix = command.input?.Prefix ?? '';
+        const keys = [...objects.keys()].filter((key) => key.startsWith(prefix)).sort().slice(0, command.input?.MaxKeys ?? 1);
+        return { Contents: keys.map((Key) => ({ Key })) };
+      },
+    };
+  }
+
+  function storeFor(objects: Map<string, string>, options?: { listDenied?: boolean; getDenied?: boolean }) {
+    const listed = client(objects, options?.listDenied === true);
+    return {
+      async locate(key: string) {
+        return discoverExactPointer(listed as never, 'nba-analytics-data-260029269390', key);
+      },
+      async get(key: string) {
+        if (options?.getDenied || !objects.has(key)) {
+          throw new PropsArchiveError('not_covered', 'production restoration read was denied and does not prove the object is absent');
+        }
+        return { body: Buffer.from(objects.get(key) ?? '', 'utf8'), etag: '"1"' };
+      },
+      async putIfAbsent() { return 'exists' as const; },
+      async putPointer() { return 'conflict' as const; },
+    };
+  }
+
+  it('treats a 403 get without a listed key as missing and keeps a denied list denied', async () => {
+    const missing = storeFor(new Map());
+    expect(await selectHistoricalPopulation(missing, '940020')).toBe('missing');
+    const longer = new Map([[`${restorationPointerKey('940021')}.bak`, '{"gameId":"940021"}']]);
+    expect(await selectHistoricalPopulation(storeFor(longer), '940021')).toBe('missing');
+    expect(await selectHistoricalPopulation(storeFor(new Map(), { listDenied: true }), '940022')).toBe('denied');
+    const present = new Map([[restorationPointerKey('940023'), '{"gameId":"940023"}']]);
+    expect(await selectHistoricalPopulation(storeFor(present, { getDenied: true }), '940023')).toBe('denied');
+    expect(await selectHistoricalPopulation(storeFor(present), '940023')).toBe('restoration');
+    const research = new Map([[researchPointerKey('940024'), '{"gameId":"940024"}']]);
+    expect(await selectHistoricalPopulation(storeFor(research), '940024')).toBe('finalized');
+    const both = new Map([
+      [restorationPointerKey('940025'), '{"gameId":"940025"}'],
+      [researchPointerKey('940025'), '{"gameId":"940025"}'],
+    ]);
+    expect(await selectHistoricalPopulation(storeFor(both), '940025')).toBe('conflict');
+    const corrupt = new Map([[restorationPointerKey('940026'), '{']]);
+    expect(await selectHistoricalPopulation(storeFor(corrupt), '940026')).toBe('corrupt');
   });
 });

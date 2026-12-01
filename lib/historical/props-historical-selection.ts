@@ -22,9 +22,14 @@ function pointerGameId(body: Buffer): string | null {
 }
 
 async function readPointer(store: PropsObjectStore, key: string, gameId: string): Promise<'present' | 'missing' | 'denied' | 'corrupt'> {
+  let located: 'present' | 'missing' | 'denied' | null = null;
+  if (store.locate) {
+    located = await store.locate(key);
+    if (located === 'missing' || located === 'denied') return located;
+  }
   try {
     const object = await store.get(key, PROPS_ARCHIVE_MAX_POINTER_BYTES);
-    if (!object) return 'missing';
+    if (!object) return located === 'present' ? 'denied' : 'missing';
     const named = pointerGameId(object.body);
     if (named !== gameId) return 'corrupt';
     return 'present';
