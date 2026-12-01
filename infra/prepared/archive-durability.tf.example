@@ -1,0 +1,28 @@
+# PREPARED ONLY. NOT APPLIED.
+# Not loaded by Terraform: this file is outside the root module and uses a .example extension.
+# Do not attach it, do not add a bucket policy, do not enable Object Lock, and do not add a lifecycle rule.
+#
+# Immutable bytes are the content-addressed objects and the cold acquisition ledger.
+# Mutable publication pointers (published.json and current-board pointer.json) are not listed.
+# PutObject stays with the existing ingestion roles so a new finalized object can still be created.
+# Delete is the operation this policy removes.
+
+resource "aws_iam_policy" "court_context_archive_delete_deny" {
+  name = "court-context-archive-delete-deny"
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid    = "DenyImmutableArchiveDelete"
+        Effect = "Deny"
+        Action = ["s3:DeleteObject", "s3:DeleteObjectVersion"]
+        Resource = [
+          "arn:aws:s3:::nba-analytics-data-260029269390/historical-props/schema=props-observations.v1/*/objects/*",
+          "arn:aws:s3:::nba-analytics-data-260029269390/historical-props/schema=props-research.v1/*/objects/*",
+          "arn:aws:s3:::nba-analytics-data-260029269390/historical-props/schema=props-source-restoration.v1/*/objects/*",
+          "arn:aws:s3:::nba-analytics-data-260029269390/ops-ledger/version=acq-ledger-cold.v1/*",
+        ]
+      }
+    ]
+  })
+}
