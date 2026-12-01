@@ -150,7 +150,6 @@ resource "aws_lambda_function" "historical_finalizer" {
   runtime                        = "nodejs22.x"
   timeout                        = 60
   memory_size                    = 512
-  reserved_concurrent_executions = 1
   source_code_hash               = data.archive_file.historical_finalizer.output_base64sha256
 
   environment {
