@@ -6,6 +6,7 @@ import {
   PROPS_EXPLORER_MAX_LIMIT,
 } from '@/lib/betting/props-explorer-serving';
 import { etCalendarDate } from '@/lib/betting/props-market-context';
+import { configuredRestorationStore } from '@/lib/historical/props-restoration-product';
 import { websiteCurrentBoardStore } from '@/lib/props/s3-current-board/website-store';
 
 export const runtime = 'nodejs';
@@ -21,8 +22,8 @@ function noStore(body: unknown, status = 200): NextResponse {
  * GET /api/betting/props-explorer
  *
  * Paginated props for a date or game_id.
- * Live/current dates read analytics.player_props_current.
- * Historical dates read research.prop_decision_lines (last pre-tip closing line).
+ * Live/current dates read the current board.
+ * Historical s3_historical dates read the configured restoration store.
  * Auth required — EV/model compute is expensive on the live path.
  * The response is not a public cache. Freshness stays on the observation clock.
  */
@@ -49,6 +50,7 @@ export async function GET(request: NextRequest) {
         : null;
 
     const store = websiteCurrentBoardStore();
+    const restorationStore = configuredRestorationStore();
     const result = await getPlayerPropsForExplorer({
       dateEt,
       gameId: sp.get('game_id')?.trim() ?? '',
@@ -64,6 +66,7 @@ export async function GET(request: NextRequest) {
       minEv,
       arbOnly: sp.get('arb') === '1',
       ...(store ? { store } : {}),
+      restorationStore,
     });
 
     return noStore({
