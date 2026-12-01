@@ -56,6 +56,21 @@ resource "aws_iam_role_policy" "vercel_historical_read" {
           "arn:aws:s3:::${var.nba_data_bucket_name}/historical-props/schema=props-research.v1/game=*/objects/*",
           "arn:aws:s3:::${var.nba_data_bucket_name}/historical-props/schema=props-research.v1/game=*/published.json",
         ]
+      },
+      {
+        Sid      = "DiscoverHistoricalPointers"
+        Effect   = "Allow"
+        Action   = "s3:ListBucket"
+        Resource = "arn:aws:s3:::${var.nba_data_bucket_name}"
+        Condition = {
+          StringLike = {
+            "s3:prefix" = [
+              "historical-props/schema=props-source-restoration.v1/game=*/published.json",
+              "historical-props/schema=props-research.v1/game=*/published.json",
+            ]
+          }
+          NumericLessThanEquals = { "s3:max-keys" = "1" }
+        }
       }
     ]
   })
