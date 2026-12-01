@@ -78,6 +78,8 @@ export type PaperSettlementResult = {
   settled: number;
   skippedNoBoxScore: number;
   skippedUnreconciled?: number;
+  skippedAmbiguous?: number;
+  skippedMissingLine?: number;
   errors?: string[];
 };
 
@@ -111,6 +113,8 @@ export async function runPaperSettlement(
   let settled = 0;
   let skipped = 0;
   let skippedUnreconciled = 0;
+  let skippedAmbiguous = 0;
+  let skippedMissingLine = 0;
   const errors: string[] = [];
 
   for (const r of rows) {
@@ -137,6 +141,8 @@ export async function runPaperSettlement(
       });
       if (verdict !== 'preserved') {
         skippedUnreconciled += 1;
+        if (verdict === 'ambiguous') skippedAmbiguous += 1;
+        else skippedMissingLine += 1;
         continue;
       }
     }
@@ -190,7 +196,7 @@ export async function runPaperSettlement(
     examined: rows.length,
     settled,
     skippedNoBoxScore: skipped,
-    ...(options?.confirmPreservedLine ? { skippedUnreconciled } : {}),
+    ...(options?.confirmPreservedLine ? { skippedUnreconciled, skippedAmbiguous, skippedMissingLine } : {}),
     ...(errors.length ? { errors } : {}),
   };
 }

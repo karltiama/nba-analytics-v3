@@ -22,6 +22,14 @@ import {
 } from '@/lib/historical/props-source-restoration';
 import { restorationObjectKey, restorationPointerKey, type RestorationPointer } from '@/lib/historical/props-source-archive';
 import { historicalPropsSource } from '@/lib/props/s3-closing/source';
+import { PropsArchiveError } from '@/lib/historical/props-observation-archive';
+import {
+  PRODUCTION_READER_CACHE_MAX_BYTES,
+  PRODUCTION_READER_CACHE_MAX_OBJECTS,
+  productionRestorationEnabled,
+  productionRestorationStore,
+} from '@/lib/historical/props-production-reader';
+import { scorePreservedClosings, type PlayerOutcomeFixture } from '@/lib/historical/props-restoration-eval';
 import { QUICK_BUILD_PRICE_NOTICE, type QuickBuildEmptyReason } from '@/lib/quick-builds/types';
 import type { QuickBuildApiBody } from '@/lib/quick-builds/research-snapshot';
 
@@ -42,9 +50,11 @@ export type RestorationProvenance = {
   ambiguousDecisionClocks: number;
 };
 
-type CacheEntry = { artifact: SourceRestorationArtifact; requests: number };
+type CacheEntry = { artifact: SourceRestorationArtifact; bytes: number };
 
-const artifactCache = new Map<string, SourceRestorationArtifact>();
+const artifactCache = new Map<string, CacheEntry>();
+const artifactInflight = new Map<string, Promise<SourceRestorationArtifact>>();
+let cacheBytes = 0;
 
 export function restorationCacheSize(): number {
   return artifactCache.size;
@@ -52,6 +62,30 @@ export function restorationCacheSize(): number {
 
 export function clearRestorationCache(): void {
   artifactCache.clear();
+  artifactInflight.clear();
+  cacheBytes = 0;
+}
+
+function rememberArtifact(checksum: string, artifact: SourceRestorationArtifact, bytes: number): void {
+  if (artifactCache.has(checksum)) return;
+  artifactCache.set(checksum, { artifact, bytes });
+  cacheBytes += bytes;
+  while (artifactCache.size > PRODUCTION_READER_CACHE_MAX_OBJECTS || cacheBytes > PRODUCTION_READER_CACHE_MAX_BYTES) {
+    const oldest = artifactCache.keys().next().value;
+    if (!oldest) break;
+    cacheBytes -= artifactCache.get(oldest)?.bytes ?? 0;
+    artifactCache.delete(oldest);
+    if (artifactCache.size === 0) break;
+  }
+}
+
+export function configuredRestorationStore(env: NodeJS.ProcessEnv = process.env): PropsObjectStore | null {
+  if (historicalPropsSource(env) !== 'restoration') return null;
+  if (env.HISTORICAL_RESTORATION_TARGET === 'production') {
+    if (!productionRestorationEnabled(env)) return null;
+    return productionRestorationStore(env);
+  }
+  return websiteRestorationStore(env);
 }
 
 export function assertIsolatedRestorationEnv(env: NodeJS.ProcessEnv = process.env): { endpoint: string; bucket: string } {
@@ -91,13 +125,47 @@ function num(value: string | null): number | null {
   return Number.isFinite(parsed) ? parsed : null;
 }
 
+export type RestorationProvenanceState = 'absent' | 'valid' | 'corrupt' | 'unavailable';
+
 export type LoadedRestoration = {
   artifact: SourceRestorationArtifact;
   pointer: RestorationPointer;
   objectRequests: number;
   pointerRequests: number;
+  provenanceState: RestorationProvenanceState;
   elapsedMs: number;
 };
+
+function provenanceKey(gameId: string): string {
+  return `historical-props/schema=props-source-restoration.v1/game=${gameId}/provenance.json`;
+}
+
+function classifyProvenance(body: Buffer | null, pointer: RestorationPointer, artifact: SourceRestorationArtifact): RestorationProvenanceState {
+  if (!body) return 'absent';
+  try {
+    const parsed = JSON.parse(body.toString('utf8')) as {
+      gameId?: string;
+      objectSha256?: string;
+      checksum?: string;
+      sourceCoverage?: string;
+      productionReconciliation?: string;
+      snapshotCount?: number;
+      closingCount?: number;
+      firstSeenCount?: number;
+    };
+    const agrees = parsed.gameId === pointer.gameId
+      && parsed.objectSha256 === pointer.objectSha256
+      && parsed.checksum === pointer.checksum
+      && parsed.sourceCoverage === 'unavailable'
+      && parsed.productionReconciliation === 'not performed'
+      && parsed.snapshotCount === artifact.snapshots.rowCount
+      && parsed.closingCount === artifact.closing.rowCount
+      && parsed.firstSeenCount === artifact.firstSeen.rowCount;
+    return agrees ? 'valid' : 'corrupt';
+  } catch {
+    return 'corrupt';
+  }
+}
 
 export async function loadRestorationGame(
   store: PropsObjectStore,
@@ -106,17 +174,46 @@ export async function loadRestorationGame(
   const started = Date.now();
   const pointerObject = await store.get(restorationPointerKey(gameId), PROPS_ARCHIVE_MAX_POINTER_BYTES);
   if (!pointerObject) return null;
-  const pointer = JSON.parse(pointerObject.body.toString('utf8')) as RestorationPointer;
-  if (pointer.gameId !== gameId || pointer.schema !== 'props-source-restoration.v1') return null;
-  const cached = artifactCache.get(pointer.objectSha256);
-  if (cached) {
-    return { artifact: cached, pointer, objectRequests: 0, pointerRequests: 1, elapsedMs: Date.now() - started };
+  let pointer: RestorationPointer;
+  try {
+    pointer = JSON.parse(pointerObject.body.toString('utf8')) as RestorationPointer;
+  } catch {
+    throw new PropsArchiveError('corrupt', 'restoration pointer is not json');
   }
-  const object = await store.get(restorationObjectKey(gameId, pointer.objectSha256), PROPS_ARCHIVE_MAX_COMPRESSED_BYTES);
-  if (!object) return null;
-  const artifact = await decodeRestoration(object.body, pointer.objectSha256);
-  artifactCache.set(pointer.objectSha256, artifact);
-  return { artifact, pointer, objectRequests: 1, pointerRequests: 1, elapsedMs: Date.now() - started };
+  if (pointer.gameId !== gameId || pointer.schema !== 'props-source-restoration.v1') return null;
+  let provenanceBody: Buffer | null = null;
+  let provenanceDenied = false;
+  try {
+    const provenanceObject = await store.get(provenanceKey(gameId), PROPS_ARCHIVE_MAX_POINTER_BYTES);
+    provenanceBody = provenanceObject?.body ?? null;
+  } catch (err) {
+    if (!(err instanceof PropsArchiveError) || err.code !== 'not_covered') throw err;
+    provenanceDenied = true;
+  }
+  const cached = artifactCache.get(pointer.objectSha256);
+  const finish = (artifact: SourceRestorationArtifact, objectRequests: number) => {
+    const provenanceState = provenanceDenied ? 'unavailable' : classifyProvenance(provenanceBody, pointer, artifact);
+    if (provenanceState === 'corrupt') throw new PropsArchiveError('corrupt', 'restoration provenance disagrees with the object');
+    return { artifact, pointer, objectRequests, pointerRequests: 1, provenanceState, elapsedMs: Date.now() - started };
+  };
+  if (cached) return finish(cached.artifact, 0);
+  let pending = artifactInflight.get(pointer.objectSha256);
+  if (!pending) {
+    pending = (async () => {
+      const object = await store.get(restorationObjectKey(gameId, pointer.objectSha256), PROPS_ARCHIVE_MAX_COMPRESSED_BYTES);
+      if (!object) throw new PropsArchiveError('missing', 'restoration object is absent');
+      const artifact = await decodeRestoration(object.body, pointer.objectSha256);
+      rememberArtifact(pointer.objectSha256, artifact, object.body.length);
+      return artifact;
+    })().finally(() => artifactInflight.delete(pointer.objectSha256));
+    artifactInflight.set(pointer.objectSha256, pending);
+  }
+  try {
+    return finish(await pending, 1);
+  } catch (err) {
+    if (err instanceof PropsArchiveError && err.code === 'missing') return null;
+    throw err;
+  }
 }
 
 export function provenanceFor(gameId: string, artifact: SourceRestorationArtifact): RestorationProvenance {
@@ -266,7 +363,7 @@ export async function serveHistoricalRestoration(input: {
   sort: string;
   selectedGame: { gameId: string; awayAbbr: null; homeAbbr: null; found: boolean } | null;
   priceScope: 'market' | 'selected_books';
-  unavailableGames?: { gameId: string; reason: 'missing' | 'invalid_game' | 'unconfigured' }[];
+  unavailableGames?: { gameId: string; reason: 'missing' | 'invalid_game' | 'unconfigured' | 'corrupt' | 'unavailable' }[];
   historicalProvenance?: RestorationProvenance;
   archiveRequests?: { pointer: number; object: number; elapsedMs: number; cacheHit: boolean };
 }> {
@@ -290,11 +387,20 @@ export async function serveHistoricalRestoration(input: {
   if (!/^[0-9]+$/.test(gameId)) {
     return { ...base, selectedGame: null, unavailableGames: [{ gameId: gameId || '', reason: 'invalid_game' }] };
   }
-  const store = input.restorationStore === undefined ? websiteRestorationStore() : input.restorationStore;
+  const store = input.restorationStore === undefined ? configuredRestorationStore() : input.restorationStore;
   if (!store) {
     return { ...base, selectedGame: { gameId, awayAbbr: null, homeAbbr: null, found: false }, unavailableGames: [{ gameId, reason: 'unconfigured' }] };
   }
-  const loaded = await loadRestorationGame(store, gameId);
+  let loaded: LoadedRestoration | null;
+  try {
+    loaded = await loadRestorationGame(store, gameId);
+  } catch (err) {
+    if (err instanceof PropsArchiveError && (err.code === 'corrupt' || err.code === 'not_covered' || err.code === 'too_large')) {
+      const reason = err.code === 'corrupt' ? 'corrupt' : 'unavailable';
+      return { ...base, selectedGame: { gameId, awayAbbr: null, homeAbbr: null, found: false }, unavailableGames: [{ gameId, reason }] };
+    }
+    throw err;
+  }
   if (!loaded) {
     return { ...base, selectedGame: { gameId, awayAbbr: null, homeAbbr: null, found: false }, unavailableGames: [{ gameId, reason: 'missing' }] };
   }
@@ -328,6 +434,9 @@ export async function serveHistoricalRestoration(input: {
         && (cell(row, CLOSING_COLUMNS, 'side') ?? '').toLowerCase() === (view.side?.toLowerCase() === 'over' ? 'under' : 'over');
     });
     const history = (view.marketType ?? '').toLowerCase() === 'over_under' ? movementHistory(loaded.artifact, view) : [];
+    const movementAvailability: 'unavailable' | 'empty' | 'calculated' = loaded.artifact.snapshots.rowCount === 0
+      ? 'unavailable'
+      : history.length === 0 ? 'empty' : 'calculated';
     return {
       gameId: view.gameId,
       playerId: Number(view.playerId),
@@ -345,9 +454,10 @@ export async function serveHistoricalRestoration(input: {
         : null,
       bestPrice: prices.get(view) ?? null,
       arb: null,
-      movement: history.length > 0
+      movement: movementAvailability === 'calculated'
         ? computeMovement({ side: view.side, lineValue: num(view.lineValue), oddsAmerican: view.oddsAmerican, oddsDecimal: view.oddsDecimal }, history)
         : null,
+      movementAvailability,
       snapshotAt: view.decisionAt,
       marketContext: 'historical',
       lineLabel: 'Historical closing line',
@@ -373,27 +483,11 @@ export async function serveHistoricalRestoration(input: {
   };
 }
 
-export function restorationEvalRows(artifact: SourceRestorationArtifact, propType: string | null): {
-  rows: Array<{
-    gameId: string;
-    playerId: string;
-    playerName: string | null;
-    sportsbook: string | null;
-    propType: string | null;
-    side: string | null;
-    lineValue: number | null;
-    decisionAt: string;
-    decisionClock: string | null;
-    oddsAmerican: number | null;
-    oddsDecimal: number | null;
-    impliedProbability: number | null;
-    statActual: null;
-    betWon: null;
-    origin: RestorationOrigin;
-  }>;
-  sampleComplete: false;
-  ambiguousDecisionClocks: number;
-} {
+export function restorationEvalRows(
+  artifact: SourceRestorationArtifact,
+  propType: string | null,
+  outcomes: readonly PlayerOutcomeFixture[] = [],
+) {
   const rows = viewClosing(artifact)
     .filter((row) => !propType || (row.propType ?? '').toLowerCase() === propType.toLowerCase())
     .map((row) => ({
@@ -409,14 +503,12 @@ export function restorationEvalRows(artifact: SourceRestorationArtifact, propTyp
       oddsAmerican: row.oddsAmerican,
       oddsDecimal: row.oddsDecimal,
       impliedProbability: row.implied,
-      statActual: null,
-      betWon: null,
       origin: 'preserved_research' as const,
     }));
+  const scored = scorePreservedClosings({ rows, outcomes });
   return {
-    rows,
-    sampleComplete: false,
-    ambiguousDecisionClocks: rows.filter((row) => row.decisionClock == null).length,
+    ...scored,
+    ambiguousDecisionClocks: scored.rows.filter((row) => row.decisionClock == null).length,
   };
 }
 

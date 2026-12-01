@@ -565,6 +565,8 @@ export type PropsExplorerRow = {
   arb: PropsExplorerArb | null;
   /** Line and price movement at this book since the first stored pull; live over/under rows only. */
   movement: PropsExplorerMovement | null;
+  /** Restoration rows distinguish a missing observation archive from an empty matched history. */
+  movementAvailability?: 'unavailable' | 'empty' | 'calculated';
   snapshotAt: string;
   marketContext: PropsMarketContext;
   lineLabel: string;

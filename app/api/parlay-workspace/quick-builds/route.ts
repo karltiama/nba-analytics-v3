@@ -19,7 +19,7 @@ import {
   type QuickBuildThreeLegPresetName,
 } from '@/lib/quick-builds/types';
 import { historicalPropsSource } from '@/lib/props/s3-closing/source';
-import { loadRestorationGame, restorationQuickBuilds, snapshotIdentities, websiteRestorationStore } from '@/lib/historical/props-restoration-product';
+import { configuredRestorationStore, loadRestorationGame, restorationQuickBuilds, snapshotIdentities } from '@/lib/historical/props-restoration-product';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -130,8 +130,8 @@ export async function GET(request: NextRequest) {
   try {
     const now = new Date();
     const book = canonicalizeSportsbook(sportsbook);
-    if (historicalPropsSource() === 'restoration') {
-      const store = websiteRestorationStore();
+    if (request.nextUrl.searchParams.get('history') === 'restoration' && historicalPropsSource() === 'restoration') {
+      const store = configuredRestorationStore();
       if (!store) {
         return gate.withAuthCookies(noStore({ error: 'Historical restoration is not configured.', code: 'UNCONFIGURED' }, 503));
       }

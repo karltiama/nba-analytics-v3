@@ -23,7 +23,7 @@ vi.mock('@/lib/props/s3-closing/source', () => ({
 }));
 
 vi.mock('@/lib/historical/props-restoration-product', () => ({
-  websiteRestorationStore: () => ({ get: async () => null }),
+  configuredRestorationStore: () => ({ get: async () => null }),
   loadRestorationGame: async () => ({ artifact: { snapshots: { rows: [] } } }),
   snapshotIdentities: () => [{ id: '6f1e8c2a-9b34-4d5e-8f70-123456789abc' }],
   restorationQuickBuilds: (input: { observationIds: number }) => ({
@@ -326,11 +326,19 @@ describe('GET /api/parlay-workspace/quick-builds', () => {
     expect(loadResearchQuickBuilds).toHaveBeenCalledTimes(1);
   });
 
-  it('reads restoration observations without the snapshot table and does not call the sample complete', async () => {
+  it('does not replace live quick builds when the historical source is restoration', async () => {
     historicalPropsSource.mockReturnValue('restoration');
-    const response = await GET(ask('sportsbook=draftkings&preset=balanced&games=940001,940002'));
+    loadResearchQuickBuilds.mockResolvedValue({ status: 'empty', builds: [] });
+    const response = await GET(ask('sportsbook=draftkings&preset=balanced'));
     expect(response.status).toBe(200);
-    expect(response.headers.get('Cache-Control')).toBe('no-store');
+    expect(loadResearchQuickBuilds).toHaveBeenCalledTimes(1);
+    expect(query).not.toHaveBeenCalled();
+  });
+
+  it('keeps an explicit restoration history request out of the live sample', async () => {
+    historicalPropsSource.mockReturnValue('restoration');
+    const response = await GET(ask('sportsbook=draftkings&preset=balanced&games=940001,940002&history=restoration'));
+    expect(response.status).toBe(200);
     const body = await response.json();
     expect(body.status).toBe('empty');
     expect(body.limitations.join(' ')).toMatch(/not a complete pregame research sample/);

@@ -2,7 +2,8 @@ import { NextRequest, NextResponse } from 'next/server';
 import { requireBettingAuth } from '@/lib/auth/require-betting-auth';
 import { query, queryOne } from '@/lib/db';
 import { historicalPropsSource } from '@/lib/props/s3-closing/source';
-import { loadRestorationGame, restorationEvalRows, websiteRestorationStore } from '@/lib/historical/props-restoration-product';
+import { configuredRestorationStore, loadRestorationGame, restorationEvalRows } from '@/lib/historical/props-restoration-product';
+import type { PlayerOutcomeFixture } from '@/lib/historical/props-restoration-eval';
 
 const MAX_LIMIT = 500;
 
@@ -53,6 +54,46 @@ function buildWhere(sp: URLSearchParams): { sql: string; params: unknown[] } {
   return { sql, params };
 }
 
+async function loopbackPlayerOutcomes(gameId: string): Promise<PlayerOutcomeFixture[]> {
+  const raw = process.env.SUPABASE_DB_URL ?? '';
+  let host = '';
+  try { host = new URL(raw).hostname; } catch { return []; }
+  if (host !== '127.0.0.1' || process.env.HISTORICAL_OUTCOME_SOURCE !== 'loopback') return [];
+  try {
+    const rows = await query<{
+      game_id: string;
+      player_id: string;
+      pts: number | null;
+      reb: number | null;
+      ast: number | null;
+      threes: number | null;
+      pra: number | null;
+      pa: number | null;
+      pr: number | null;
+      ra: number | null;
+    }>(
+      `SELECT game_id::text, player_id::text, pts, reb, ast, threes, pra, pa, pr, ra
+       FROM research.v_player_game_outcomes
+       WHERE game_id::text = $1`,
+      [gameId],
+    );
+    return rows.map((row) => ({
+      gameId: row.game_id,
+      playerId: row.player_id,
+      pts: row.pts,
+      reb: row.reb,
+      ast: row.ast,
+      threes: row.threes,
+      pra: row.pra,
+      pa: row.pa,
+      pr: row.pr,
+      ra: row.ra,
+    }));
+  } catch {
+    return [];
+  }
+}
+
 function toNum(v: string | number | null | undefined): number | null {
   if (v == null) return null;
   const x = typeof v === 'number' ? v : Number(v);
@@ -88,9 +129,10 @@ export async function GET(request: NextRequest) {
           meta: { totalMatching: 0, limit, offset: 0, sampleComplete: false, dateRange: { min: null, max: null } },
         }, { status: 400 });
       }
-      const store = websiteRestorationStore();
+      const store = configuredRestorationStore();
       const loaded = store ? await loadRestorationGame(store, gameId) : null;
-      const evaluated = loaded ? restorationEvalRows(loaded.artifact, sp.get('prop_type')?.trim() || null) : null;
+      const outcomes = loaded ? await loopbackPlayerOutcomes(gameId) : [];
+      const evaluated = loaded ? restorationEvalRows(loaded.artifact, sp.get('prop_type')?.trim() || null, outcomes) : null;
       const page = evaluated?.rows.slice(offset, offset + limit) ?? [];
       return NextResponse.json({
         rows: page.map((row) => ({
@@ -109,15 +151,22 @@ export async function GET(request: NextRequest) {
           impliedProbability: row.impliedProbability,
           pregame: { close: { oddsAmerican: row.oddsAmerican, oddsDecimal: row.oddsDecimal, impliedProbability: row.impliedProbability } },
           gameStartTime: null,
-          statActual: null,
-          betWon: null,
+          statActual: row.statActual,
+          betWon: row.betWon,
           origin: row.origin,
+          decisionValid: row.decisionValid,
+          observationCoverage: row.observationCoverage,
+          timingEligible: row.timingEligible,
+          outcomeAvailable: row.outcomeAvailable,
+          exclusion: row.exclusion,
         })),
         meta: {
           totalMatching: evaluated?.rows.length ?? 0,
           limit,
           offset,
-          sampleComplete: false,
+          sampleComplete: evaluated?.sampleComplete ?? false,
+          scored: evaluated?.scored ?? 0,
+          excluded: evaluated?.excluded ?? [],
           ambiguousDecisionClocks: evaluated?.ambiguousDecisionClocks ?? 0,
           sourceCoverage: 'unavailable',
           dateRange: { min: null, max: null },

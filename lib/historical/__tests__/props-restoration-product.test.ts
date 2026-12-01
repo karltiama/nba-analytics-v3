@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 vi.hoisted(() => {
   process.env.SUPABASE_DB_URL ??= 'postgres://invalid:invalid@127.0.0.1:1/none';
 });
-import { MemoryPropsObjectStore } from '@/lib/historical/props-observation-archive';
+import { MemoryPropsObjectStore, PropsArchiveError, type PropsObjectStore } from '@/lib/historical/props-observation-archive';
 import { publishRestoration } from '@/lib/historical/props-source-archive';
 import {
   CLOSING_COLUMNS,
@@ -106,6 +106,7 @@ describe('restoration product reads', () => {
     expect(served.sourceTable).toBe('s3.props_source_restoration');
     expect(served.rows[0]?.playerName).toBe('José "Neto"');
     expect(served.rows[0]?.lineValue).toBe(20.5);
+    expect(served.rows[0]?.movementAvailability).toBe('calculated');
     expect(served.historicalProvenance?.sampleComplete).toBe(false);
     expect(served.historicalProvenance?.ambiguousDecisionClocks).toBe(1);
     expect(served.historicalProvenance?.reconciledAgainstCurrentProduction).toBe(false);
@@ -120,6 +121,57 @@ describe('restoration product reads', () => {
     const builds = restorationQuickBuilds({ sportsbook: 'draftkings', preset: 'balanced', gameIds: ['940001'], loadedGames: 1, observationIds: 1 });
     expect(builds.status).toBe('empty');
     expect(builds.limitations.join(' ')).toMatch(/not a complete pregame research sample/);
+  });
+
+  it('keeps a research-only closing when movement history is unavailable', async () => {
+    const withGame = (cells: RestorationCell[], columns: readonly string[], gameId: string): RestorationCell[] => {
+      const copy = [...cells];
+      copy[columns.indexOf('game_id')] = gameId;
+      return copy;
+    };
+    const store = new MemoryPropsObjectStore();
+    const researchOnly = buildRestorationArtifact({
+      gameId: '940002',
+      snapshots: [],
+      closing: [withGame(closing, CLOSING_COLUMNS, '940002')],
+      firstSeen: [],
+    });
+    await publishRestoration(store, researchOnly, { coverageComplete: false });
+    const served = await serveHistoricalRestoration({ dateEt: '2026-10-21', gameId: '940002', limit: 25, offset: 0, restorationStore: store });
+    expect(served.rows).toHaveLength(1);
+    expect(served.rows[0]?.movement).toBeNull();
+    expect(served.rows[0]?.movementAvailability).toBe('unavailable');
+
+    const otherPlayer = [...snapshot];
+    otherPlayer[SNAPSHOT_COLUMNS.indexOf('player_id')] = '99';
+    otherPlayer[SNAPSHOT_COLUMNS.indexOf('game_id')] = '940003';
+    const emptyHistory = buildRestorationArtifact({
+      gameId: '940003',
+      snapshots: [otherPlayer],
+      closing: [withGame(closing, CLOSING_COLUMNS, '940003')],
+      firstSeen: [],
+    });
+    await publishRestoration(store, emptyHistory, { coverageComplete: false });
+    const empty = await serveHistoricalRestoration({ dateEt: '2026-10-21', gameId: '940003', limit: 25, offset: 0, restorationStore: store });
+    expect(empty.rows).toHaveLength(1);
+    expect(empty.rows[0]?.movementAvailability).toBe('empty');
+  });
+
+  it('keeps the closing archive when provenance retrieval is denied', async () => {
+    const inner = new MemoryPropsObjectStore();
+    const artifact = buildRestorationArtifact({ gameId: '940001', snapshots: [snapshot], closing: [closing], firstSeen: [firstSeen] });
+    await publishRestoration(inner, artifact, { coverageComplete: false });
+    const store: PropsObjectStore = {
+      get: async (key, maxBytes) => {
+        if (key.endsWith('/provenance.json')) throw new PropsArchiveError('not_covered', 'denied');
+        return inner.get(key, maxBytes);
+      },
+      putIfAbsent: (key, body, contentType) => inner.putIfAbsent(key, body, contentType),
+      putPointer: (key, body, match) => inner.putPointer(key, body, match),
+    };
+    const loaded = await loadRestorationGame(store, '940001');
+    expect(loaded?.provenanceState).toBe('unavailable');
+    expect(loaded?.artifact.closing.rowCount).toBe(1);
   });
 
   it('does not read PostgreSQL when the explorer is in restoration mode', async () => {

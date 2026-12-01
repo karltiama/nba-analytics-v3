@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { requireBettingAuth } from '@/lib/auth/require-betting-auth';
 import { runPaperSettlement } from '@/lib/betting/paper-settle-runner';
 import { historicalPropsSource } from '@/lib/props/s3-closing/source';
-import { loadRestorationGame, preservedClosingVerdict, websiteRestorationStore } from '@/lib/historical/props-restoration-product';
+import { configuredRestorationStore, loadRestorationGame, preservedClosingVerdict } from '@/lib/historical/props-restoration-product';
 
 /**
  * POST /api/betting/paper-bets/settle
@@ -14,7 +14,7 @@ export async function POST(request: NextRequest) {
   if (!gate.ok) return gate.response;
 
   try {
-    const restoration = historicalPropsSource() === 'restoration' ? websiteRestorationStore() : null;
+    const restoration = historicalPropsSource() === 'restoration' ? configuredRestorationStore() : null;
     const out = await runPaperSettlement({
       userId: gate.auth.userId,
       ...(restoration
@@ -33,7 +33,7 @@ export async function POST(request: NextRequest) {
         examined: out.examined,
         settled: out.settled,
         skippedNoBoxScore: out.skippedNoBoxScore,
-        ...(out.skippedUnreconciled != null ? { skippedUnreconciled: out.skippedUnreconciled } : {}),
+        ...(out.skippedUnreconciled != null ? { skippedUnreconciled: out.skippedUnreconciled, skippedAmbiguous: out.skippedAmbiguous, skippedMissingLine: out.skippedMissingLine } : {}),
         errors: out.errors,
       })
     );

@@ -125,10 +125,28 @@ interface BetResult {
 
 async function main() {
   if (process.env.HISTORICAL_PROPS_SOURCE === 'restoration') {
+    const { scorePreservedClosings } = await import('../lib/historical/props-restoration-eval');
+    const fixturePath = process.env.HISTORICAL_BACKTEST_FIXTURE;
+    if (!fixturePath) {
+      console.log(JSON.stringify({
+        sampleComplete: false,
+        source: 'props-source-restoration.v1',
+        sourceCoverage: 'unavailable',
+        scored: 0,
+        excluded: [],
+        reason: 'outcome_fixture_required',
+      }));
+      return;
+    }
+    const { readFileSync } = await import('node:fs');
+    const fixture = JSON.parse(readFileSync(fixturePath, 'utf8')) as { rows: never[]; outcomes: never[] };
+    const scored = scorePreservedClosings(fixture);
     console.log(JSON.stringify({
-      sampleComplete: false,
+      sampleComplete: scored.sampleComplete,
       source: 'props-source-restoration.v1',
-      reason: 'Preserved closing lines have no outcome sample. Backtest scoring stays closed.',
+      sourceCoverage: 'unavailable',
+      scored: scored.scored,
+      excluded: scored.excluded,
     }));
     return;
   }
