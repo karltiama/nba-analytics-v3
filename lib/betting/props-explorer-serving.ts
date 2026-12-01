@@ -450,6 +450,8 @@ const movementKey = (gameId: unknown, playerId: unknown, sportsbook: unknown, pr
 /**
  * Stored over/under history for each live row's game, player, book and prop (all lines, both sides),
  * from the append-only snapshot table. One query per page, joined on the exact keys.
+ * Rows are ordered by fetched_at, then id. That order is the tie-break when one pull has
+ * two prices for the same side and line. A single price per line is unchanged.
  */
 async function loadMovementHistory(rows: PropsExplorerDbRow[]): Promise<Map<string, MovementObservation[]>> {
   const out = new Map<string, MovementObservation[]>();
@@ -481,7 +483,8 @@ async function loadMovementHistory(rows: PropsExplorerDbRow[]): Promise<Map<stri
          ON s.game_id = k.game_id AND s.player_id = k.player_id AND s.prop_type = k.prop_type
         AND lower(trim(s.sportsbook)) = k.book
       WHERE lower(s.market_type) = 'over_under'
-        AND s.line_value IS NOT NULL`,
+        AND s.line_value IS NOT NULL
+      ORDER BY s.fetched_at, s.id`,
     [list.map((k) => k[0]), list.map((k) => k[1]), list.map((k) => k[2]), list.map((k) => k[3])]
   );
   for (const o of Array.isArray(found) ? found : []) {
