@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { MemoryPropsObjectStore } from '@/lib/historical/props-observation-archive';
+import { MemoryPropsObjectStore, PropsArchiveError } from '@/lib/historical/props-observation-archive';
 import type { ArchivedPull } from '@/lib/historical/props-lifecycle';
 import type { ResearchGame } from '@/lib/historical/props-research';
 import { serveFinalizedHistorical } from '@/lib/historical/props-finalized-serving';
@@ -128,5 +128,39 @@ describe('historical finalizer entry', () => {
     });
     expect(served.rows[0]).toMatchObject({ playerId: 17, lineValue: 20.5, sourceTable: 's3.props_research' });
     expect(served.unavailableGames).toBeUndefined();
+  });
+
+  it('does not finalize when pointer discovery is denied or the artifact is corrupt', async () => {
+    const query = async (sql: string) => {
+      if (sql.includes('pg_try_advisory_lock')) return { rows: [{ locked: true }] };
+      if (sql.includes('pg_advisory_unlock')) return { rows: [] };
+      if (sql.includes('FROM analytics.games')) {
+        return { rows: [{ game_id: '940011', season: '2026', start_time: '2026-12-15T23:00:00.000Z', status: 'Final' }] };
+      }
+      return { rows: [] };
+    };
+    const denied = Object.assign(new MemoryPropsObjectStore(), {
+      locate: async () => 'denied' as const,
+    });
+    const deniedRun = await executeHistoricalFinalizer({
+      query: { query },
+      archiveStore: new InMemoryArchiveStore(),
+      observationStore: denied,
+      researchStore: denied,
+    });
+    expect(deniedRun.results).toEqual([{ gameId: '940011', status: 'failed' }]);
+    expect(denied.objects.size).toBe(0);
+
+    const corrupt = Object.assign(new MemoryPropsObjectStore(), {
+      locate: async () => 'present' as const,
+      get: async () => { throw new PropsArchiveError('corrupt', 'research pointer is not json'); },
+    });
+    const corruptRun = await executeHistoricalFinalizer({
+      query: { query },
+      archiveStore: new InMemoryArchiveStore(),
+      observationStore: corrupt,
+      researchStore: corrupt,
+    });
+    expect(corruptRun.results).toEqual([{ gameId: '940011', status: 'failed' }]);
   });
 });
