@@ -36,9 +36,9 @@ resource "aws_iam_role_policy" "player_props_archive_durability" {
     Version = "2012-10-17"
     Statement = [
       {
-        Sid    = "ReadAndCreateFinalizedArchives"
-        Effect = "Allow"
-        Action = ["s3:GetObject", "s3:PutObject"]
+        Sid      = "ReadAndCreateFinalizedArchives"
+        Effect   = "Allow"
+        Action   = ["s3:GetObject", "s3:PutObject"]
         Resource = concat(local.archive_content_objects, local.archive_conditional_pointers)
       },
       {
@@ -47,7 +47,7 @@ resource "aws_iam_role_policy" "player_props_archive_durability" {
         Action   = "s3:ListBucket"
         Resource = "arn:aws:s3:::${var.nba_data_bucket_name}"
         Condition = {
-          StringLike           = { "s3:prefix" = "historical-props/schema=props-research.v1/game=*/published.json" }
+          StringLike            = { "s3:prefix" = "historical-props/schema=props-research.v1/game=*/published.json" }
           NumericLessThanEquals = { "s3:max-keys" = "1" }
         }
       },
