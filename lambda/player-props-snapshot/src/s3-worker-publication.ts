@@ -58,6 +58,7 @@ const DURABLE_AFTER_ARCHIVE = new Set([
 export type S3PublicationDeps = {
   admit?: typeof admitPropsInvocation;
   currentBoardStore?: CurrentPropsObjectStore;
+  fetchPlayerProps?: typeof fetchPlayerPropsForGame;
 };
 
 export type S3PublicationOutcome = { kind: 'success' | 'post_tip' | 'missing' };
@@ -88,6 +89,32 @@ function resolveStore(env: LambdaEnv, injected: CurrentPropsObjectStore | undefi
   });
 }
 
+async function replayExpiredControl(
+  env: LambdaEnv,
+  msg: WorkerMessage,
+  injected: CurrentPropsObjectStore | undefined
+): Promise<S3PublicationOutcome> {
+  const store = resolveStore(env, injected);
+  const pointer = await readCurrentPointer(store, msg.gameId);
+  if (!pointer.ok) throw new PropsArchiveRefusal('expired control row has no current pointer');
+  if (pointer.pointer.pullRunId !== msg.runId) return { kind: 'success' };
+  const verified = await verifyStoredArchive({
+    store,
+    key: pointer.pointer.archiveKey,
+    expected: {
+      gameId: msg.gameId,
+      pullRunId: msg.runId,
+      gameDate: msg.date,
+      controllerEnqueuedAt: pointer.pointer.controllerEnqueuedAt,
+    },
+    limits: CURRENT_BOARD_DECODE_LIMITS,
+  });
+  if (!verified.ok || verified.envelope.checksum !== pointer.pointer.envelopeChecksum) {
+    throw new PropsArchiveRefusal('expired control replay archive does not match the current pointer');
+  }
+  return { kind: 'success' };
+}
+
 function accepted(result: PublishResult): boolean {
   return result.reason === 'published' || result.reason === 'already_current' || result.reason === 'older_snapshot';
 }
@@ -102,6 +129,7 @@ export async function runS3CurrentPublication(input: {
 }): Promise<S3PublicationOutcome> {
   const { pool, env, record, msg } = input;
   const evidence = await getGameRunEvidence(pool, msg.runId, msg.gameId);
+  if (!evidence) return replayExpiredControl(env, msg, input.deps?.currentBoardStore);
   if (evidence?.status === 'success') {
     if (isIntentionalPregameSkip(evidence)) return { kind: 'success' };
     const recordedKey = evidence.archiveKey;
@@ -251,7 +279,8 @@ export async function runS3CurrentPublication(input: {
     return { kind: 'success' };
 
     async function fetchAndPublish(): Promise<{ published: PublishResult; rowsFetched: number; rowsArchived: number }> {
-      const fetched = await fetchPlayerPropsForGame(env.apiKey, msg.bdlGameId, {
+      const fetchProps = input.deps?.fetchPlayerProps ?? fetchPlayerPropsForGame;
+      const fetched = await fetchProps(env.apiKey, msg.bdlGameId, {
         limiter: { deadlineMs: input.deadlineMs },
         onBeforeRequest: async () => {
           await reserveProviderAttempt(pool, msg.runId, msg.gameId);
