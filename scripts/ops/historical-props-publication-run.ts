@@ -44,6 +44,41 @@ const TRUST = {
 
 type Totals = { uploadBytes: number; retrievalBytes: number; requests: number };
 
+function priorTotals(): Totals {
+  try {
+    const summary = JSON.parse(readFileSync(SUMMARY, 'utf8')) as Partial<Totals>;
+    return {
+      uploadBytes: summary.uploadBytes ?? 0,
+      retrievalBytes: summary.retrievalBytes ?? 0,
+      requests: summary.requests ?? 0,
+    };
+  } catch {
+    return { uploadBytes: 0, retrievalBytes: 0, requests: 0 };
+  }
+}
+
+function waitUntilCreateAllowed(gameIds: readonly string[]): void {
+  const checked = [gameIds[0], gameIds[gameIds.length - 1]].filter((gameId): gameId is string => Boolean(gameId));
+  for (const gameId of checked) {
+    const resource = `arn:aws:s3:::${OFFLINE_PUBLICATION_BUCKET}/historical-props/schema=props-source-restoration.v1/game=${gameId}/published.json`;
+    let decision = 'missing';
+    for (let attempt = 0; attempt < 12; attempt += 1) {
+      decision = aws([
+        'iam', 'simulate-principal-policy',
+        '--policy-source-arn', OFFLINE_PUBLICATION_ROLE_ARN,
+        '--action-names', 's3:PutObject',
+        '--resource-arns', resource,
+        '--context-entries', 'ContextKeyName=s3:if-none-match,ContextKeyValues=*,ContextKeyType=string',
+        '--query', 'EvaluationResults[0].EvalDecision',
+        '--output', 'text',
+      ]).trim();
+      if (decision === 'allowed') break;
+      execFileSync('sleep', ['5']);
+    }
+    if (decision !== 'allowed') throw new Error(`publication policy did not allow game ${gameId}: ${decision}`);
+  }
+}
+
 function aws(args: string[], env = process.env): string {
   return execFileSync('aws', args, { env, encoding: 'utf8' });
 }
@@ -179,7 +214,7 @@ function revoke(previous: { accessKeyId: string; secretAccessKey: string; sessio
 function main(): void {
   mkdirSync(ROOT, { recursive: true });
   execFileSync('sh', [path.resolve(__dirname, '../storage-it.sh'), 'start'], { stdio: 'inherit' });
-  let totals: Totals = { uploadBytes: 0, retrievalBytes: 0, requests: 0 };
+  let totals: Totals = priorTotals();
   let previous: { accessKeyId: string; secretAccessKey: string; sessionToken: string } | null = null;
   let failed: string | null = null;
   try {
@@ -201,7 +236,7 @@ function main(): void {
         throw new Error('publication budget cannot hold the next batch');
       }
       putPolicy('publication-batch', publicationBatchPolicy(preview.next.map((game) => game.gameId)));
-      execFileSync('sleep', ['5']);
+      waitUntilCreateAllowed(preview.next.map((game) => game.gameId));
       const creds = assume(OFFLINE_PUBLICATION_ROLE_ARN, `m10f-batch-${batch}`, OFFLINE_PUBLICATION_EXTERNAL_ID);
       let output = '';
       try {
