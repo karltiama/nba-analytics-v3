@@ -82,13 +82,22 @@ function ensureRole(): void {
 }
 
 function assume(roleArn: string, session: string, externalId: string): { accessKeyId: string; secretAccessKey: string; sessionToken: string } {
-  const out = aws(['sts', 'assume-role', '--role-arn', roleArn, '--role-session-name', session, '--external-id', externalId, '--duration-seconds', '3600', '--output', 'json']);
-  const parsed = JSON.parse(out) as { Credentials?: { AccessKeyId?: string; SecretAccessKey?: string; SessionToken?: string } };
-  const accessKeyId = parsed.Credentials?.AccessKeyId;
-  const secretAccessKey = parsed.Credentials?.SecretAccessKey;
-  const sessionToken = parsed.Credentials?.SessionToken;
-  if (!accessKeyId || !secretAccessKey || !sessionToken) throw new Error('assume-role did not return a temporary session');
-  return { accessKeyId, secretAccessKey, sessionToken };
+  let last = 'assume-role failed';
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    try {
+      const out = aws(['sts', 'assume-role', '--role-arn', roleArn, '--role-session-name', session, '--external-id', externalId, '--duration-seconds', '3600', '--output', 'json']);
+      const parsed = JSON.parse(out) as { Credentials?: { AccessKeyId?: string; SecretAccessKey?: string; SessionToken?: string } };
+      const accessKeyId = parsed.Credentials?.AccessKeyId;
+      const secretAccessKey = parsed.Credentials?.SecretAccessKey;
+      const sessionToken = parsed.Credentials?.SessionToken;
+      if (!accessKeyId || !secretAccessKey || !sessionToken) throw new Error('assume-role did not return a temporary session');
+      return { accessKeyId, secretAccessKey, sessionToken };
+    } catch (error) {
+      last = error instanceof Error ? error.message : last;
+      execFileSync('sleep', ['3']);
+    }
+  }
+  throw new Error(last);
 }
 
 function writeCredentials(creds: { accessKeyId: string; secretAccessKey: string; sessionToken: string }): void {
