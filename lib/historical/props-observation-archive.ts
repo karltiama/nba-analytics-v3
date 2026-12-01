@@ -411,7 +411,7 @@ export class MemoryPropsObjectStore implements PropsObjectStore {
   readonly objects = new Map<string, { body: Buffer; etag: string }>();
   private serial = 0;
 
-  async putIfAbsent(key: string, body: Buffer): Promise<'created' | 'exists'> {
+  async putIfAbsent(key: string, body: Buffer, _contentType: string): Promise<'created' | 'exists'> {
     if (this.objects.has(key)) return 'exists';
     this.serial += 1;
     this.objects.set(key, { body: Buffer.from(body), etag: `"${this.serial}"` });
