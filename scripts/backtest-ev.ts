@@ -124,7 +124,7 @@ interface BetResult {
 }
 
 async function main() {
-  if (process.env.HISTORICAL_PROPS_SOURCE === 'restoration' || process.env.HISTORICAL_PROPS_SOURCE === 's3_finalized') {
+  if (process.env.HISTORICAL_PROPS_SOURCE === 'restoration' || process.env.HISTORICAL_PROPS_SOURCE === 's3_finalized' || process.env.HISTORICAL_PROPS_SOURCE === 's3_historical') {
     const { scorePreservedClosings } = await import('../lib/historical/props-restoration-eval');
     const { loadRelationalOutcomes, outcomeReaderMode } = await import('../lib/historical/props-outcome-loader');
     const fixturePath = process.env.HISTORICAL_BACKTEST_FIXTURE;

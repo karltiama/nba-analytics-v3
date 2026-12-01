@@ -13,6 +13,8 @@ if (typeof window !== 'undefined') throw new Error('production restoration reade
 export const PRODUCTION_RESTORATION_BUCKET = 'nba-analytics-data-260029269390';
 export const PRODUCTION_RESTORATION_PREFIX = 'historical-props/schema=props-source-restoration.v1/';
 export const PRODUCTION_RESTORATION_ROLE_ARN = 'arn:aws:iam::260029269390:role/court-context-restoration-read-production';
+export const PRODUCTION_HISTORICAL_ROLE_ARN = 'arn:aws:iam::260029269390:role/court-context-historical-read-production';
+const CURRENT_BOARD_ROLE = 'court-context-current-board-read-production';
 export const PRODUCTION_READER_CACHE_MAX_OBJECTS = 8;
 export const PRODUCTION_READER_CACHE_MAX_BYTES = 32_000_000;
 const PUBLICATION_ROLE = 'court-context-props-offline-publication';
@@ -50,13 +52,55 @@ export function productionRestorationStore(env: NodeJS.ProcessEnv = process.env)
       clientConfig: { region: 'us-east-1' },
     }),
   });
-  return productionReadStore(client);
+  return productionReadStore(client, restorationKey);
 }
 
-export function productionReadStore(client: S3Client): PropsObjectStore {
+export function productionHistoricalEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.HISTORICAL_PROPS_SOURCE === 's3_historical'
+    && env.HISTORICAL_RESTORATION_TARGET === 'production'
+    && env.HISTORICAL_PRODUCTION_READER === 'enabled';
+}
+
+export function assertProductionHistoricalTarget(env: NodeJS.ProcessEnv = process.env): void {
+  if (!productionHistoricalEnabled(env)) throw new Error('production historical reader is disabled');
+  if (env.HISTORICAL_RESTORATION_BUCKET !== PRODUCTION_RESTORATION_BUCKET) {
+    throw new Error('production historical reader refuses a different bucket');
+  }
+  if (env.HISTORICAL_RESTORATION_ENDPOINT) throw new Error('production historical reader refuses a custom endpoint');
+  const role = env.HISTORICAL_RESTORATION_ROLE_ARN ?? PRODUCTION_HISTORICAL_ROLE_ARN;
+  if (role !== PRODUCTION_HISTORICAL_ROLE_ARN || role.includes(PUBLICATION_ROLE) || role.includes(CURRENT_BOARD_ROLE)) {
+    throw new Error('production historical reader refuses the current-board and publication roles');
+  }
+  const environment = env.VERCEL_TARGET_ENV ?? env.VERCEL_ENV;
+  if (env.VERCEL !== '1' || environment !== 'production') {
+    throw new Error('production historical reader is disabled');
+  }
+}
+
+export function productionHistoricalStore(env: NodeJS.ProcessEnv = process.env): PropsObjectStore {
+  assertProductionHistoricalTarget(env);
+  const client = new S3Client({
+    region: 'us-east-1',
+    credentials: awsCredentialsProvider({
+      roleArn: PRODUCTION_HISTORICAL_ROLE_ARN,
+      clientConfig: { region: 'us-east-1' },
+    }),
+  });
+  return productionReadStore(client, historicalKey);
+}
+
+function restorationKey(key: string): boolean {
+  return /^historical-props\/schema=props-source-restoration\.v1\/game=[0-9]+\/(?:objects\/[0-9a-f]{64}\.json\.gz|published\.json|provenance\.json)$/.test(key);
+}
+
+function historicalKey(key: string): boolean {
+  return /^historical-props\/schema=props-(?:source-restoration|observations|research)\.v1\/game=[0-9]+\/(?:objects\/[0-9a-f]{64}\.json\.gz|published\.json|provenance\.json)$/.test(key);
+}
+
+export function productionReadStore(client: S3Client, allowed: (key: string) => boolean = restorationKey): PropsObjectStore {
   const get = async (key: string, maxBytes: number): Promise<PropsObjectGet | null> => {
-    if (!/^historical-props\/schema=props-source-restoration\.v1\/game=[0-9]+\/(?:objects\/[0-9a-f]{64}\.json\.gz|published\.json|provenance\.json)$/.test(key)) {
-      throw new PropsArchiveError('not_covered', 'production restoration read is outside the namespace');
+    if (!allowed(key)) {
+      throw new PropsArchiveError('not_covered', 'production historical read is outside the namespace');
     }
     try {
       const out = await client.send(new GetObjectCommand({ Bucket: PRODUCTION_RESTORATION_BUCKET, Key: key }));

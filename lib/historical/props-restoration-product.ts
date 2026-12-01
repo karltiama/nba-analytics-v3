@@ -26,6 +26,8 @@ import { PropsArchiveError } from '@/lib/historical/props-observation-archive';
 import {
   PRODUCTION_READER_CACHE_MAX_BYTES,
   PRODUCTION_READER_CACHE_MAX_OBJECTS,
+  productionHistoricalEnabled,
+  productionHistoricalStore,
   productionRestorationEnabled,
   productionRestorationStore,
 } from '@/lib/historical/props-production-reader';
@@ -79,9 +81,18 @@ function rememberArtifact(checksum: string, artifact: SourceRestorationArtifact,
   }
 }
 
+function historicalObjectMode(env: NodeJS.ProcessEnv): boolean {
+  const source = historicalPropsSource(env);
+  return source === 'restoration' || source === 's3_historical' || source === 's3_finalized';
+}
+
 export function configuredRestorationStore(env: NodeJS.ProcessEnv = process.env): PropsObjectStore | null {
-  if (historicalPropsSource(env) !== 'restoration') return null;
+  if (!historicalObjectMode(env)) return null;
   if (env.HISTORICAL_RESTORATION_TARGET === 'production') {
+    if (historicalPropsSource(env) === 's3_historical') {
+      if (!productionHistoricalEnabled(env)) return null;
+      return productionHistoricalStore(env);
+    }
     if (!productionRestorationEnabled(env)) return null;
     return productionRestorationStore(env);
   }
@@ -99,7 +110,7 @@ export function assertIsolatedRestorationEnv(env: NodeJS.ProcessEnv = process.en
 }
 
 export function websiteRestorationStore(env: NodeJS.ProcessEnv = process.env): PropsObjectStore | null {
-  if (historicalPropsSource(env) !== 'restoration') return null;
+  if (!historicalObjectMode(env)) return null;
   const isolated = assertIsolatedRestorationEnv(env);
   const accessKeyId = env.HISTORICAL_RESTORATION_ACCESS_KEY_ID ?? '';
   const secretAccessKey = env.HISTORICAL_RESTORATION_SECRET_ACCESS_KEY ?? '';
@@ -525,6 +536,20 @@ export function preservedClosingVerdict(
   });
   if (!match) return 'missing';
   if (match.decisionClock == null) return 'ambiguous';
+  return 'preserved';
+}
+
+export function researchClosingVerdict(
+  closing: ReadonlyArray<{ playerId: string; propType: string; side: string; lineValue: string; clock: string | null }>,
+  bet: { playerId: string; propType: string | null; side: string | null; lineValue: string | number | null }
+): 'preserved' | 'ambiguous' | 'missing' {
+  const line = bet.lineValue == null ? null : String(bet.lineValue);
+  const match = closing.find((row) => row.playerId === bet.playerId
+    && row.propType === (bet.propType ?? '')
+    && row.side.toLowerCase() === (bet.side ?? '').toLowerCase()
+    && row.lineValue === line);
+  if (!match) return 'missing';
+  if (match.clock == null) return 'ambiguous';
   return 'preserved';
 }
 

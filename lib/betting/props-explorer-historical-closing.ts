@@ -44,6 +44,8 @@ export type HistoricalUnavailableReason =
   | 'duplicate'
   | 'unconfigured'
   | 'corrupt'
+  | 'conflict'
+  | 'denied'
   | 'unavailable';
 
 export type HistoricalUnavailableGame = {

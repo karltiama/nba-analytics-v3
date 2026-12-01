@@ -74,7 +74,8 @@ describe('lifecycle entry gates', () => {
     expect(inactive.boundBytes).toBe(INJURY_PHYSICAL_GROWTH_BOUND_BYTES);
     expect(acquisitionRetentionMode({})).toBe('disabled');
     expect(finalizerTarget({})).toBe('disabled');
-    expect(finalizerTarget({ HISTORICAL_FINALIZER: 'enabled', HISTORICAL_FINALIZER_TARGET: 'production' } as unknown as NodeJS.ProcessEnv)).toBe('refused');
+    expect(finalizerTarget({ HISTORICAL_FINALIZER: 'enabled', HISTORICAL_FINALIZER_TARGET: 'production' } as unknown as NodeJS.ProcessEnv)).toBe('disabled');
+    expect(finalizerTarget({ HISTORICAL_FINALIZER: 'enabled', HISTORICAL_FINALIZER_TARGET: 'production', HISTORICAL_FINALIZER_EXECUTE: 'authorized' } as unknown as NodeJS.ProcessEnv)).toBe('production');
     expect(rawRetentionMode({}, 'ODDS')).toBe('disabled');
     expect(rawRetentionMode({ INJURY_RETENTION: 'execute' } as unknown as NodeJS.ProcessEnv, 'INJURY')).toBe('disabled');
     expect(rawRetentionMode({ ODDS_RETENTION: 'plan' } as unknown as NodeJS.ProcessEnv, 'ODDS')).toBe('plan');

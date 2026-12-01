@@ -759,6 +759,56 @@ service('integrated props lifecycle on isolated storage', () => {
         const after = await db.query<{ bytes: string }>(`SELECT pg_total_relation_size('raw.player_prop_game_runs')::text AS bytes`);
         const stillThere = await readResearchArtifact(historical, '930002');
         expect(stillThere.artifact.gameId).toBe('930002');
+        const pointerBefore = await readCurrentPointer(store, '930002');
+        expect(pointerBefore.ok).toBe(true);
+        if (pointerBefore.ok) {
+          const putsBefore = counts.put;
+          const controlBefore = await db.query<{ n: string }>(`SELECT count(*)::text AS n FROM raw.player_prop_game_runs WHERE game_id = '930002'`);
+          let replayFetches = 0;
+          const replay = await runS3CurrentPublication({
+            pool: completePool,
+            env,
+            record,
+            msg: { runId: pointerBefore.pointer.pullRunId, gameId: '930002', bdlGameId: 930002, date: '2026-12-16' },
+            deadlineMs: undefined,
+            deps: {
+              currentBoardStore: store,
+              fetchPlayerProps: (async () => {
+                replayFetches += 1;
+                throw new Error('expired control replay fetched the provider');
+              }) as typeof fetchPlayerPropsForGame,
+            },
+          });
+          expect(replay.kind).toBe('success');
+          expect(replayFetches).toBe(0);
+          expect(counts.put).toBe(putsBefore);
+          const controlAfter = await db.query<{ n: string }>(`SELECT count(*)::text AS n FROM raw.player_prop_game_runs WHERE game_id = '930002'`);
+          expect(controlAfter.rows[0]?.n).toBe(controlBefore.rows[0]?.n);
+          const pointerAfter = await readCurrentPointer(store, '930002');
+          expect(pointerAfter.ok && pointerAfter.pointer.archiveKey).toBe(pointerBefore.pointer.archiveKey);
+          expect(pointerAfter.ok && pointerAfter.pointer.envelopeChecksum).toBe(pointerBefore.pointer.envelopeChecksum);
+          const older = required[0];
+          if (older != null && older !== pointerBefore.pointer.pullRunId) {
+            const olderReplay = await runS3CurrentPublication({
+              pool: completePool,
+              env,
+              record,
+              msg: { runId: older, gameId: '930002', bdlGameId: 930002, date: '2026-12-16' },
+              deadlineMs: undefined,
+              deps: {
+                currentBoardStore: store,
+                fetchPlayerProps: (async () => {
+                  replayFetches += 1;
+                  throw new Error('older expired delivery fetched the provider');
+                }) as typeof fetchPlayerPropsForGame,
+              },
+            });
+            expect(olderReplay.kind).toBe('success');
+            expect(replayFetches).toBe(0);
+            const pointerStayed = await readCurrentPointer(store, '930002');
+            expect(pointerStayed.ok && pointerStayed.pointer.pullRunId).toBe(pointerBefore.pointer.pullRunId);
+          }
+        }
         console.log(JSON.stringify({
           finalizer: discovered.results.filter((row) => row.gameId === '930002'),
           controlEligible: planned.eligible,

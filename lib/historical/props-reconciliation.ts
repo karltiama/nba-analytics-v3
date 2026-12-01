@@ -62,3 +62,22 @@ export function reconciliationChecksumSql(kind: ReconciliationRelation): string 
      WHERE game_id = $1::${spec.gameCast}
   ) AS hashed`;
 }
+
+/**
+ * One row per game that still has rows in the relation.
+ * The checksum uses the same cell text and order as reconciliationChecksumSql.
+ * Games present only in the backup archive are not returned here and are not failures.
+ */
+export function reconciliationInventorySql(kind: ReconciliationRelation): string {
+  const spec = RECONCILIATION_RELATIONS[kind];
+  const cells = spec.columns.map(
+    (column) => `CASE WHEN "${column}" IS NULL THEN 'null' ELSE to_json("${column}"::text)::text END`
+  );
+  const body = `COALESCE(string_agg('[' || array_to_string(ARRAY[${cells.join(', ')}], ',') || ']', E'\\n' ORDER BY ${spec.orderBy}), '') || E'\\n'`;
+  return `SELECT game_id::text AS game_id,
+       count(*)::int AS row_count,
+       encode(sha256(convert_to(${body}, 'UTF8')), 'hex') AS checksum
+  FROM ${spec.relation}
+ GROUP BY game_id
+ ORDER BY game_id::text`;
+}

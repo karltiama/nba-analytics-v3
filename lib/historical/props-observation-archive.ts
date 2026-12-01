@@ -280,6 +280,69 @@ export function logicalJsonBytes(rows: PropsObservationV1[]): number {
   return Buffer.byteLength(`${rows.map(canonicalObservationLine).join('\n')}\n`, 'utf8');
 }
 
+const PRODUCTION_PROPS_BUCKET = 'nba-analytics-data-260029269390';
+
+export function productionPropsObjectStore(client: S3Client, bucket: string): PropsObjectStore {
+  if (bucket !== PRODUCTION_PROPS_BUCKET) {
+    throw new PropsArchiveError('not_covered', 'production props archive refuses a different bucket');
+  }
+  const allowed = (key: string) => /^historical-props\/schema=props-(?:observations|research)\.v1\/game=[0-9]+\/(?:objects\/[0-9a-f]{64}\.json\.gz|published\.json)$/.test(key);
+  const guard = (key: string) => {
+    if (!allowed(key)) throw new PropsArchiveError('not_covered', 'production props archive key is outside the historical namespace');
+  };
+  return {
+    async putIfAbsent(key, body, contentType) {
+      guard(key);
+      if (!key.includes('/objects/')) throw new PropsArchiveError('not_covered', 'production object create is only for content-addressed objects');
+      try {
+        await client.send(new PutObjectCommand({ Bucket: bucket, Key: key, Body: body, ContentType: contentType, IfNoneMatch: '*' }));
+        return 'created';
+      } catch (err) {
+        if (isPrecondition(err)) return 'exists';
+        throw err;
+      }
+    },
+    async putPointer(key, body, match) {
+      guard(key);
+      if (!key.endsWith('/published.json')) throw new PropsArchiveError('not_covered', 'production pointer update is only for published.json');
+      try {
+        await client.send(new PutObjectCommand({
+          Bucket: bucket,
+          Key: key,
+          Body: body,
+          ContentType: 'application/json',
+          ...(('ifNoneMatch' in match) ? { IfNoneMatch: '*' } : { IfMatch: match.ifMatch }),
+        }));
+        return 'created';
+      } catch (err) {
+        if (isPrecondition(err)) return 'conflict';
+        throw err;
+      }
+    },
+    async get(key, maxBytes) {
+      guard(key);
+      try {
+        const out = await client.send(new GetObjectCommand({ Bucket: bucket, Key: key }));
+        if (!out.Body) return null;
+        if (out.ContentLength != null && out.ContentLength > maxBytes) {
+          throw new PropsArchiveError('too_large', 'object content length exceeds the cap');
+        }
+        const body = await readAtMost(out.Body, maxBytes);
+        return { body, etag: out.ETag ?? '' };
+      } catch (err) {
+        if (err instanceof PropsArchiveError) throw err;
+        if (isMissing(err)) return null;
+        const status = (err as { $metadata?: { httpStatusCode?: number }; name?: string }).$metadata?.httpStatusCode;
+        const name = err instanceof Error ? err.name : '';
+        if (status === 403 || name === 'AccessDenied') {
+          throw new PropsArchiveError('not_covered', 'production props archive read was denied and does not prove the object is absent');
+        }
+        throw err;
+      }
+    },
+  };
+}
+
 export function s3PropsObjectStore(client: S3Client, bucket: string): PropsObjectStore {
   assertIsolatedPropsBucket(bucket);
   return {

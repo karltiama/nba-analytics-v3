@@ -10,7 +10,7 @@ import path from 'node:path';
 import { GetObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import pg from 'pg';
 import { finalizeHistoricalGame, type ArchivedPull } from '@/lib/historical/props-lifecycle';
-import { s3PropsObjectStore, type PropsObjectStore } from '@/lib/historical/props-observation-archive';
+import { productionPropsObjectStore, s3PropsObjectStore, type PropsObjectStore } from '@/lib/historical/props-observation-archive';
 import { readResearchArtifact } from '@/lib/historical/props-research-archive';
 import type { ResearchGame } from '@/lib/historical/props-research';
 import { verifyStoredArchive, type ArchivePutStore } from './player-prop-snapshot-archive';
@@ -50,11 +50,27 @@ export async function runHistoricalFinalizer(input: {
   return { status: result.status, processed: 1 };
 }
 
-export function finalizerTarget(env: NodeJS.ProcessEnv = process.env): 'disabled' | 'isolated' | 'refused' {
+export const PRODUCTION_FINALIZER_BUCKET = 'nba-analytics-data-260029269390';
+
+export function finalizerTarget(env: NodeJS.ProcessEnv = process.env): 'disabled' | 'isolated' | 'production' | 'refused' {
   if (env.HISTORICAL_FINALIZER !== 'enabled') return 'disabled';
-  if (env.HISTORICAL_FINALIZER_TARGET === 'production') return 'refused';
   if (env.HISTORICAL_FINALIZER_TARGET === 'isolated') return 'isolated';
+  if (env.HISTORICAL_FINALIZER_TARGET === 'production') {
+    return env.HISTORICAL_FINALIZER_EXECUTE === 'authorized' ? 'production' : 'disabled';
+  }
   return 'refused';
+}
+
+export function assertProductionFinalizerEnv(env: NodeJS.ProcessEnv = process.env): { connectionString: string; bucket: string } {
+  if (finalizerTarget(env) !== 'production') throw new Error('production finalizer execution is not authorized');
+  if (env.HISTORICAL_FINALIZER_ENDPOINT) throw new Error('production finalizer refuses a custom endpoint');
+  if (env.HISTORICAL_FINALIZER_BUCKET !== PRODUCTION_FINALIZER_BUCKET) throw new Error('production finalizer refuses a different bucket');
+  const connectionString = (env.SUPABASE_DB_URL ?? '').trim();
+  if (!connectionString) throw new Error('production finalizer database is not configured');
+  if (/supabase|amazonaws|pooler/i.test(env.HISTORICAL_FINALIZER_ENDPOINT ?? '')) {
+    throw new Error('production finalizer refuses a custom endpoint');
+  }
+  return { connectionString, bucket: PRODUCTION_FINALIZER_BUCKET };
 }
 
 export async function executeHistoricalFinalizer(input: {
@@ -191,6 +207,7 @@ export async function handler(): Promise<{ status: string; processed: number; re
   const target = finalizerTarget();
   if (target === 'disabled') return { status: 'disabled', processed: 0 };
   if (target === 'refused') return { status: 'refused', processed: 0, reason: 'production finalizer execution is not authorized' };
+  if (target === 'production') return runProductionFinalizer();
   const envFile = process.env.COURT_CONTEXT_STORAGE_IT_ENV
     ?? path.join(homedir(), 'Library/Application Support/court-context-storage-it/storage-it.env');
   const config = isolatedFinalizerConfig(envFile);
@@ -212,6 +229,32 @@ export async function handler(): Promise<{ status: string; processed: number; re
   try {
     const archiveStore = s3ArchiveStore(s3, config.bucket);
     const objects = s3PropsObjectStore(s3, config.bucket);
+    const maxGames = Number(process.env.HISTORICAL_FINALIZER_MAX_GAMES ?? '1');
+    return executeHistoricalFinalizer({
+      query: db,
+      archiveStore,
+      observationStore: objects,
+      researchStore: objects,
+      maxGames: Number.isInteger(maxGames) ? maxGames : 1,
+    });
+  } finally {
+    await db.end();
+  }
+}
+
+async function runProductionFinalizer(): Promise<{ status: string; processed: number; reason?: string; results?: FinalizerGameResult[] }> {
+  const config = assertProductionFinalizerEnv();
+  const db = new pg.Client({
+    connectionString: config.connectionString,
+    ssl: config.connectionString.includes('supabase.co') || config.connectionString.includes('pooler.supabase.com')
+      ? { rejectUnauthorized: false }
+      : undefined,
+  });
+  const s3 = new S3Client({ region: 'us-east-1' });
+  await db.connect();
+  try {
+    const archiveStore = s3ArchiveStore(s3, config.bucket);
+    const objects = productionPropsObjectStore(s3, config.bucket);
     const maxGames = Number(process.env.HISTORICAL_FINALIZER_MAX_GAMES ?? '1');
     return executeHistoricalFinalizer({
       query: db,
