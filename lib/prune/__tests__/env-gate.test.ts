@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   evaluateDestructivePruneGate,
   evaluateMaterializeGate,
+  evaluatePropsRelationalMutationFence,
   parseExplicitFlag,
   readPruneEnvSnapshot,
 } from '@/lib/prune/env-gate';
@@ -72,6 +73,24 @@ describe('evaluateDestructivePruneGate', () => {
 
   it('allows only explicit valid live configuration', () => {
     const d = evaluateDestructivePruneGate(liveEnv());
+    expect(d.allowed).toBe(true);
+  });
+});
+
+describe('evaluatePropsRelationalMutationFence', () => {
+  it('stays closed when the flag is missing', () => {
+    const d = evaluatePropsRelationalMutationFence(liveEnv());
+    expect(d.allowed).toBe(false);
+    expect(d.reason).toMatch(/closed/);
+  });
+
+  it('stays closed for values other than open', () => {
+    expect(evaluatePropsRelationalMutationFence(liveEnv({ PROPS_RELATIONAL_MUTATIONS: 'closed' })).allowed).toBe(false);
+    expect(evaluatePropsRelationalMutationFence(liveEnv({ PROPS_RELATIONAL_MUTATIONS: '1' })).allowed).toBe(false);
+  });
+
+  it('opens only for the exact open value', () => {
+    const d = evaluatePropsRelationalMutationFence(liveEnv({ PROPS_RELATIONAL_MUTATIONS: 'open' }));
     expect(d.allowed).toBe(true);
   });
 });
