@@ -86,6 +86,8 @@ export async function GET(request: NextRequest) {
         selectedGame: result.selectedGame,
         priceScope: result.priceScope,
         ...(result.unavailableGames ? { unavailableGames: result.unavailableGames } : {}),
+        ...(result.historicalProvenance ? { historicalProvenance: result.historicalProvenance } : {}),
+        ...(result.archiveRequests ? { archiveRequests: result.archiveRequests } : {}),
       },
     });
   } catch (error: unknown) {

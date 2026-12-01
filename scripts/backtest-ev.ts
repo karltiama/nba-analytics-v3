@@ -124,6 +124,14 @@ interface BetResult {
 }
 
 async function main() {
+  if (process.env.HISTORICAL_PROPS_SOURCE === 'restoration') {
+    console.log(JSON.stringify({
+      sampleComplete: false,
+      source: 'props-source-restoration.v1',
+      reason: 'Preserved closing lines have no outcome sample. Backtest scoring stays closed.',
+    }));
+    return;
+  }
   console.log(`Fetching ${SAMPLE_SIZE} recent evaluated props...`);
 
   const evalUnits = await query<EvalUnit>(`

@@ -8,6 +8,7 @@ import { serveLivePropsFromCurrentBoard } from '@/lib/betting/props-explorer-cur
 import { currentPropsSource } from '@/lib/props/s3-current-board/source';
 import type { CurrentBoardStore } from '@/lib/props/s3-current-board/read';
 import type { CurrentPropsObjectStore } from '@/lambda/player-props-snapshot/src/f39b/store';
+import type { PropsObjectStore } from '@/lib/historical/props-observation-archive';
 import { historicalPropsSource } from '@/lib/props/s3-closing/source';
 import type { HistoricalUnavailableGame } from '@/lib/betting/props-explorer-historical-closing';
 import { getPlayerPropModelInputs, type PlayerPropModelInputs } from '@/lib/betting/player-prop-inputs';
@@ -653,6 +654,8 @@ export type GetPlayerPropsForExplorerInput = {
   store?: CurrentBoardStore;
   /** Injected closing-artifact store. Ignored unless HISTORICAL_PROPS_SOURCE=s3_closing. */
   closingStore?: CurrentPropsObjectStore | null;
+  /** Injected restoration store. Used only when HISTORICAL_PROPS_SOURCE=restoration. */
+  restorationStore?: PropsObjectStore | null;
 };
 
 export type SelectedExplorerGame = {
@@ -683,7 +686,20 @@ export async function getPlayerPropsForExplorer(
   selectedGame: SelectedExplorerGame | null;
   priceScope: PriceScope;
   unavailableGames?: HistoricalUnavailableGame[];
+  historicalProvenance?: {
+    backupId: string;
+    origin: string;
+    sourceCoverage: 'unavailable';
+    sampleComplete: false;
+    reconciledAgainstCurrentProduction: boolean;
+    ambiguousDecisionClocks: number;
+  };
+  archiveRequests?: { pointer: number; object: number; elapsedMs: number; cacheHit: boolean };
 }> {
+  if (historicalPropsSource() === 'restoration') {
+    const { serveHistoricalRestoration } = await import('@/lib/historical/props-restoration-product');
+    return serveHistoricalRestoration(input);
+  }
   const now = input.now ?? new Date();
   const todayEt = input.todayEt ?? etCalendarDate(now);
   let dateEt = input.dateEt;

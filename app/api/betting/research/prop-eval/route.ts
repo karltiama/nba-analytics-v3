@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { requireBettingAuth } from '@/lib/auth/require-betting-auth';
 import { query, queryOne } from '@/lib/db';
+import { historicalPropsSource } from '@/lib/props/s3-closing/source';
+import { loadRestorationGame, restorationEvalRows, websiteRestorationStore } from '@/lib/historical/props-restoration-product';
 
 const MAX_LIMIT = 500;
 
@@ -70,14 +72,59 @@ export async function GET(request: NextRequest) {
 
   try {
     const sp = request.nextUrl.searchParams;
-    const includeMeta = sp.get('include_meta') === '1';
     let limit = parseInt(sp.get('limit') || '100', 10);
     if (Number.isNaN(limit)) limit = 100;
     limit = Math.min(Math.max(1, limit), MAX_LIMIT);
     let offset = parseInt(sp.get('offset') || '0', 10);
     if (Number.isNaN(offset)) offset = 0;
     offset = Math.max(0, offset);
-
+    if (historicalPropsSource() === 'restoration') {
+      const gameId = sp.get('game_id')?.trim() ?? '';
+      if (!/^[0-9]+$/.test(gameId)) {
+        return NextResponse.json({
+          error: 'Restoration research is game-scoped.',
+          code: 'GAME_REQUIRED',
+          rows: [],
+          meta: { totalMatching: 0, limit, offset: 0, sampleComplete: false, dateRange: { min: null, max: null } },
+        }, { status: 400 });
+      }
+      const store = websiteRestorationStore();
+      const loaded = store ? await loadRestorationGame(store, gameId) : null;
+      const evaluated = loaded ? restorationEvalRows(loaded.artifact, sp.get('prop_type')?.trim() || null) : null;
+      const page = evaluated?.rows.slice(offset, offset + limit) ?? [];
+      return NextResponse.json({
+        rows: page.map((row) => ({
+          gameId: row.gameId,
+          playerId: row.playerId,
+          playerName: row.playerName,
+          gameDate: null,
+          sportsbook: row.sportsbook,
+          propType: row.propType,
+          side: row.side,
+          lineValue: row.lineValue,
+          decisionAt: row.decisionAt,
+          decisionClock: row.decisionClock,
+          oddsAmerican: row.oddsAmerican,
+          oddsDecimal: row.oddsDecimal,
+          impliedProbability: row.impliedProbability,
+          pregame: { close: { oddsAmerican: row.oddsAmerican, oddsDecimal: row.oddsDecimal, impliedProbability: row.impliedProbability } },
+          gameStartTime: null,
+          statActual: null,
+          betWon: null,
+          origin: row.origin,
+        })),
+        meta: {
+          totalMatching: evaluated?.rows.length ?? 0,
+          limit,
+          offset,
+          sampleComplete: false,
+          ambiguousDecisionClocks: evaluated?.ambiguousDecisionClocks ?? 0,
+          sourceCoverage: 'unavailable',
+          dateRange: { min: null, max: null },
+        },
+      });
+    }
+    const includeMeta = sp.get('include_meta') === '1';
     const { sql: whereSql, params: whereParams } = buildWhere(sp);
 
     let totalMatching: number | null = null;

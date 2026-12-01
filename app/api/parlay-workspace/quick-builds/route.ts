@@ -6,6 +6,7 @@ import { loadResearchQuickBuilds, parseSelectedGameIds } from '@/lib/quick-build
 import { loadCurrentQuickBuildsFromSlate } from '@/lib/quick-builds/current-board';
 import { currentPropsSource } from '@/lib/props/s3-current-board/source';
 import { websiteCurrentBoardStore } from '@/lib/props/s3-current-board/website-store';
+import { QUICK_BUILD_FIVE_LEG_AVAILABLE } from '@/lib/quick-builds/availability';
 import {
   QUICK_BUILD_FIVE_LEG_PRESETS,
   QUICK_BUILD_FOUR_LEG_PRESETS,
@@ -17,6 +18,8 @@ import {
   type QuickBuildPresetName,
   type QuickBuildThreeLegPresetName,
 } from '@/lib/quick-builds/types';
+import { historicalPropsSource } from '@/lib/props/s3-closing/source';
+import { loadRestorationGame, restorationQuickBuilds, snapshotIdentities, websiteRestorationStore } from '@/lib/historical/props-restoration-product';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -40,13 +43,6 @@ function parseLegCount(raw: string | null): RequestLegCount | null {
   if (raw === '5') return 5;
   return null;
 }
-
-/**
- * Five-leg search is implemented and measured, but the November fixtures showed
- * player repetition the approved shortlist bar does not accept. The route stays
- * closed so the mode is not exposed.
- */
-export const QUICK_BUILD_FIVE_LEG_AVAILABLE = false;
 
 function presetTable(legCount: RequestLegCount): Record<string, unknown> {
   if (legCount === 5) return QUICK_BUILD_FIVE_LEG_PRESETS;
@@ -134,6 +130,28 @@ export async function GET(request: NextRequest) {
   try {
     const now = new Date();
     const book = canonicalizeSportsbook(sportsbook);
+    if (historicalPropsSource() === 'restoration') {
+      const store = websiteRestorationStore();
+      if (!store) {
+        return gate.withAuthCookies(noStore({ error: 'Historical restoration is not configured.', code: 'UNCONFIGURED' }, 503));
+      }
+      const ids = gameIds ?? [];
+      let observationIds = 0;
+      let loadedGames = 0;
+      for (const id of ids.slice(0, 8)) {
+        const loaded = await loadRestorationGame(store, id);
+        if (!loaded) continue;
+        loadedGames += 1;
+        observationIds += snapshotIdentities(loaded.artifact).length;
+      }
+      return gate.withAuthCookies(noStore(restorationQuickBuilds({
+        sportsbook,
+        preset,
+        gameIds: ids,
+        loadedGames,
+        observationIds,
+      }), 200));
+    }
     const result = currentPropsSource() === 's3'
       ? await loadCurrentQuickBuildsFromSlate({
           sportsbook: book!.vendor,

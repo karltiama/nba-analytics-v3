@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { requireBettingAuth } from '@/lib/auth/require-betting-auth';
 import { runPaperSettlement } from '@/lib/betting/paper-settle-runner';
+import { historicalPropsSource } from '@/lib/props/s3-closing/source';
+import { loadRestorationGame, preservedClosingVerdict, websiteRestorationStore } from '@/lib/historical/props-restoration-product';
 
 /**
  * POST /api/betting/paper-bets/settle
@@ -12,13 +14,26 @@ export async function POST(request: NextRequest) {
   if (!gate.ok) return gate.response;
 
   try {
-    const out = await runPaperSettlement({ userId: gate.auth.userId });
+    const restoration = historicalPropsSource() === 'restoration' ? websiteRestorationStore() : null;
+    const out = await runPaperSettlement({
+      userId: gate.auth.userId,
+      ...(restoration
+        ? {
+            confirmPreservedLine: async (bet) => {
+              const loaded = await loadRestorationGame(restoration, bet.gameId);
+              if (!loaded) return 'missing' as const;
+              return preservedClosingVerdict(loaded.artifact, bet);
+            },
+          }
+        : {}),
+    });
     return gate.withAuthCookies(
       NextResponse.json({
         ok: true,
         examined: out.examined,
         settled: out.settled,
         skippedNoBoxScore: out.skippedNoBoxScore,
+        ...(out.skippedUnreconciled != null ? { skippedUnreconciled: out.skippedUnreconciled } : {}),
         errors: out.errors,
       })
     );
