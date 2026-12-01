@@ -13,6 +13,17 @@
  * Scoreboard callers of createAcquiringBdlFetch never take that branch.
  */
 
+/** A later attempt may name a parent only after that parent row was inserted. */
+export function persistedParentRequestId(input: {
+  pendingRecorded: boolean;
+  replacementInserted: boolean;
+  requestId: string;
+  previous: string | null;
+}): string | null {
+  if (input.pendingRecorded || input.replacementInserted) return input.requestId;
+  return input.previous;
+}
+
 import {
   archiveEnvelope,
   buildEnvelope,
@@ -321,7 +332,6 @@ export function createAcquiringBdlFetch(
       } catch (err) {
         evidence.archiveStatuses.push('ARCHIVE_FAILED');
         evidence.blockedReason ??= `envelope_invalid: ${errText(err)}`;
-        parentRequestId = requestId;
         continue;
       }
 
@@ -357,8 +367,13 @@ export function createAcquiringBdlFetch(
         evidence.blockedReason ??= `ARCHIVE_FAILED (${outcome.reason})`;
       }
       if (ledgerError) evidence.blockedReason ??= `ledger_write_failed: ${ledgerError}`;
-      parentRequestId = requestId;
-      lastPersistence = 'created';
+      parentRequestId = persistedParentRequestId({
+        pendingRecorded,
+        replacementInserted: ledgerError == null,
+        requestId,
+        previous: parentRequestId,
+      });
+      if (parentRequestId === requestId) lastPersistence = 'created';
       if (reuseEnabled) {
         logAcquisition({
           phase: 'archive_created',
