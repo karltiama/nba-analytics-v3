@@ -148,7 +148,11 @@ export type StatusSyncPageContext = {
 /** Per-page immutable-archive evidence (one entry per HTTP attempt). */
 export type StatusSyncPageAcquisition = {
   requestIds: string[];
-  archiveStatuses: Array<'ARCHIVED' | 'ARCHIVE_FAILED' | 'IMMUTABILITY_CONFLICT'>;
+  /**
+   * ARCHIVED is a new ledger row and S3 object.
+   * REUSED points at an existing archived row. It is not a new archive.
+   */
+  archiveStatuses: Array<'ARCHIVED' | 'ARCHIVE_FAILED' | 'IMMUTABILITY_CONFLICT' | 'REUSED'>;
   s3Keys: string[];
   /** Non-null = archive or ledger did not permit serving; the cycle must write nothing. */
   blockedReason: string | null;

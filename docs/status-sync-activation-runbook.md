@@ -72,10 +72,12 @@ The schedule fires within 15 minutes of apply. Check in this order:
    | sort @timestamp desc | limit 20
    ```
 
-2. **BDL and archive.** Per run, expect 1 request (at most 3 pages); about 96 requests a day.
-   - `raw.acquisition_requests` grows by exactly the request count. Every new row has `archive_status='archived'`, `http_status=200`, `parse_ok=true`, `season_type_requested='regular'`.
-   - Each new `s3_key` exists in S3, and its `body-sha256`/`envelope-sha256` metadata equals the ledger row.
-3. **Result.** `status='success'` (never `partial`), `wroteDb=true`, `acquisition.archivedRequests` equals `bdlHttp`.
+2. **BDL and archive.** Per run, expect 1 provider request (at most 3 pages); about 96 requests a day.
+   - `GAME_STATUS_REUSE_IDENTICAL_ARCHIVE` is off unless it is exactly `1`. Missing, `0`, and every other value keep one new `raw.acquisition_requests` row and one new S3 object per HTTP request. Every new row has `archive_status='archived'`, `http_status=200`, `parse_ok=true`, `season_type_requested='regular'`.
+   - When the flag is exactly `1`, a fresh provider request still runs. If that body matches a recent archived row for the same query scope and page, the cycle reuses that row. `game_status_acquisition` logs `phase=archive_reused`. The ledger does not grow for that request, and no new S3 object is written. `phase=archive_created` is a new row. `phase=provider_fetched` is the HTTP call either way. `phase=lookup_failed` falls back to a new row.
+   - Reuse does not rewrite the original row's `request_started_at` or `archived_at`. Game `observedAt` stays the run start.
+   - Each new `s3_key` exists in S3, and its `body-sha256`/`envelope-sha256` metadata equals the ledger row. A reused key is the existing object.
+3. **Result.** `status='success'` (never `partial`), `wroteDb=true`. With the reuse flag off, `acquisition.archivedRequests` equals `bdlHttp`. With the flag exactly `1`, `archivedRequests` counts only new archives. Reused calls stay in `bdlHttp` and show `phase=archive_reused`.
 4. **Labels.** New labels have `season_phase_source` in (`request_season_type`, `provider_ist_stage`), 0 PRESEASON rows, 0 labels outside season 2026.
 
 ## Readiness for today and tomorrow
@@ -102,7 +104,7 @@ Before 2026-10-20 the horizon has no regular-season games. Expect `ready=true` w
 
 ## Sync success is not downstream readiness
 
-`status` and `readiness` are separate verdicts. `status='success'` only means every page was fetched and archived and the writes ran. `readiness.ready` is the only signal that the operating horizon is fully classified. A run can be `success` with `ready=false`, for example when a game is still UNCLASSIFIED or missing. That run must not count toward enabling props or the ledger. No code path reads `readiness` to enable anything: downstream activation is a manual gate on these events.
+`status` and `readiness` are separate verdicts. `status='success'` only means every page was fetched, its body was either newly archived or reused from an existing archive, and the writes ran. `readiness.ready` is the only signal that the operating horizon is fully classified. A run can be `success` with `ready=false`, for example when a game is still UNCLASSIFIED or missing. That run must not count toward enabling props or the ledger. No code path reads `readiness` to enable anything: downstream activation is a manual gate on these events.
 
 Alarms (email through `court-context-ingestion-alerts`):
 
@@ -130,8 +132,8 @@ Real Lambda messages are `timestamp<TAB>requestId<TAB>LEVEL<TAB>{json}\n`. JSON 
 Run it at +15 minutes, +1 hour, +6 hours, and +24 hours after activation. Every item must hold before any downstream phase.
 
 1. **Runs:** about 4 per hour. Every run has `game_status_sync_completed` with `status='success'`, with 0 `partial` and 0 `game_status_sync_failed`.
-2. **Provider requests:** BDL requests equal `bdlHttp` summed over runs (about 1 per run, at most 3), and equal the growth in `raw.acquisition_requests`. There are no duplicate executions per schedule tick: Lambda `Invocations` is about 4 per hour.
-3. **Archive integrity:** every new acquisition row is `archived`, HTTP 200, `parse_ok=true`, with `archive_error` and `parse_error` null. For a sample of at least 3 rows (first, middle, latest), `head-object` metadata `body-sha256`/`envelope-sha256` equals the row. The S3 object count under `entity=acq_games/` equals the archived row count.
+2. **Provider requests:** BDL requests equal `bdlHttp` summed over runs (about 1 per run, at most 3). With `GAME_STATUS_REUSE_IDENTICAL_ARCHIVE` unset or not `1`, that count equals the growth in `raw.acquisition_requests`. With the flag exactly `1`, growth equals `phase=archive_created` lines, and `phase=archive_reused` lines are fresh HTTP calls that did not insert. There are no duplicate executions per schedule tick: Lambda `Invocations` is about 4 per hour.
+3. **Archive integrity:** every new acquisition row is `archived`, HTTP 200, `parse_ok=true`, with `archive_error` and `parse_error` null. For a sample of at least 3 new rows (first, middle, latest), `head-object` metadata `body-sha256`/`envelope-sha256` equals the row. With the flag off, the S3 object count under `entity=acq_games/` equals the archived row count. With the flag on, reused requests do not add an object, so the object count equals the archived row count and not the HTTP count.
 4. **Preseason:** 0 rows with `season_phase='PRESEASON'`, 0 season-2026 rows before 2026-10-20, 0 labels outside season 2026.
 5. **Readiness:** every `season_phase_readiness` event has `ready=true`, `counts.unclassified=0`, `counts.missing=0`, and `coverage='provider_verified'`.
 6. **Errors:** all four alarms OK. Lambda `Errors=0` and `Throttles=0`. `nba-player-props-game-queue` and `nba-player-props-game-dlq` stay at 0 visible and 0 in-flight, because props is not activated.
