@@ -7,6 +7,7 @@
 
 import { createGunzip, gzipSync } from 'node:zlib';
 import { GetObjectCommand, PutObjectCommand, type S3Client } from '@aws-sdk/client-s3';
+import { discoverExactPointer, isHistoricalPointerKey } from '@/lib/historical/props-pointer-discovery';
 import {
   PROPS_ARCHIVE_MAX_COMPRESSED_BYTES,
   PROPS_ARCHIVE_MAX_DECOMPRESSED_BYTES,
@@ -61,6 +62,8 @@ export type PropsObjectStore = {
   putIfAbsent(key: string, body: Buffer, contentType: string): Promise<'created' | 'exists'>;
   putPointer(key: string, body: Buffer, match: { ifNoneMatch: '*' } | { ifMatch: string }): Promise<'created' | 'conflict'>;
   get(key: string, maxBytes: number): Promise<PropsObjectGet | null>;
+  /** Exact pointer existence. Absent on stores whose GetObject 404 already means missing. */
+  locate?(key: string): Promise<'present' | 'missing' | 'denied'>;
 };
 
 export function assertIsolatedPropsBucket(bucket: string): void {
@@ -318,6 +321,13 @@ export function productionPropsObjectStore(client: S3Client, bucket: string): Pr
         if (isPrecondition(err)) return 'conflict';
         throw err;
       }
+    },
+    async locate(key) {
+      guard(key);
+      if (!isHistoricalPointerKey(key)) {
+        throw new PropsArchiveError('not_covered', 'production props discovery is only for one published pointer');
+      }
+      return discoverExactPointer(client, bucket, key);
     },
     async get(key, maxBytes) {
       guard(key);

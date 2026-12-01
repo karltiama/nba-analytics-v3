@@ -6,6 +6,7 @@
 import { GetObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import { awsCredentialsProvider } from '@vercel/oidc-aws-credentials-provider';
 import { PropsArchiveError, type PropsObjectGet, type PropsObjectStore } from '@/lib/historical/props-observation-archive';
+import { discoverExactPointer, isHistoricalPointerKey } from '@/lib/historical/props-pointer-discovery';
 import { PROPS_ARCHIVE_MAX_COMPRESSED_BYTES, PROPS_ARCHIVE_MAX_POINTER_BYTES } from '@/lib/historical/props-observation';
 
 if (typeof window !== 'undefined') throw new Error('production restoration reader is server-only');
@@ -124,6 +125,12 @@ export function productionReadStore(client: S3Client, allowed: (key: string) => 
   };
   return {
     get,
+    async locate(key) {
+      if (!allowed(key) || !isHistoricalPointerKey(key)) {
+        throw new PropsArchiveError('not_covered', 'production historical discovery is only for one published pointer');
+      }
+      return discoverExactPointer(client, PRODUCTION_RESTORATION_BUCKET, key);
+    },
     putIfAbsent: async () => { throw new PropsArchiveError('not_covered', 'production restoration reader cannot write'); },
     putPointer: async () => { throw new PropsArchiveError('not_covered', 'production restoration reader cannot write'); },
   };

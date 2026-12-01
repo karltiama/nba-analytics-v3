@@ -44,4 +44,25 @@ describe('production restoration reader', () => {
     const outside = { send: async () => ({ Body: { transformToByteArray: async () => new Uint8Array() } }) };
     await expect(productionReadStore(outside as unknown as S3Client).get('current/pointer.json', 1024)).rejects.toThrow(/outside the namespace/);
   });
+
+  it('lists one exact pointer before treating a 403 get as missing', async () => {
+    const key = 'historical-props/schema=props-source-restoration.v1/game=18447934/published.json';
+    const seen: string[] = [];
+    const missing = {
+      async send(command: { constructor: { name: string }; input?: { Prefix?: string; MaxKeys?: number } }) {
+        seen.push(command.constructor.name);
+        expect(command.input?.Prefix).toBe(key);
+        expect(command.input?.MaxKeys).toBe(1);
+        return { Contents: [{ Key: `${key}.bak` }] };
+      },
+    };
+    await expect(productionReadStore(missing as unknown as S3Client).locate!(key)).resolves.toBe('missing');
+    expect(seen).toEqual(['ListObjectsV2Command']);
+    const denied = {
+      async send() {
+        throw Object.assign(new Error('AccessDenied'), { name: 'AccessDenied', $metadata: { httpStatusCode: 403 } });
+      },
+    };
+    await expect(productionReadStore(denied as unknown as S3Client).locate!(key)).resolves.toBe('denied');
+  });
 });
