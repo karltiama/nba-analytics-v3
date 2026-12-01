@@ -9,9 +9,11 @@ import { homedir } from 'node:os';
 import path from 'node:path';
 import { GetObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import pg from 'pg';
+import { selectHistoricalPopulation, type HistoricalPopulation } from '@/lib/historical/props-historical-selection';
 import { finalizeHistoricalGame, type ArchivedPull } from '@/lib/historical/props-lifecycle';
 import { productionPropsObjectStore, PropsArchiveError, s3PropsObjectStore, type PropsObjectStore } from '@/lib/historical/props-observation-archive';
-import { readResearchArtifact, researchPointerKey } from '@/lib/historical/props-research-archive';
+import { readRestoration } from '@/lib/historical/props-source-archive';
+import { readResearchArtifact } from '@/lib/historical/props-research-archive';
 import type { ResearchGame } from '@/lib/historical/props-research';
 import { verifyStoredArchive, type ArchivePutStore } from './player-prop-snapshot-archive';
 
@@ -24,7 +26,7 @@ type QueryClient = {
 
 export type FinalizerGameResult = {
   gameId: string;
-  status: 'complete' | 'empty' | 'incomplete' | 'pending' | 'ineligible' | 'failed' | 'already_finalized' | 'late_observation' | 'retry_owned';
+  status: 'complete' | 'empty' | 'incomplete' | 'pending' | 'ineligible' | 'failed' | 'already_finalized' | 'already_preserved' | 'conflict' | 'late_observation' | 'retry_owned';
 };
 
 export async function runHistoricalFinalizer(input: {
@@ -40,6 +42,11 @@ export async function runHistoricalFinalizer(input: {
   if (!input.game || !input.requiredPullIds || !input.pulls || !input.observationStore || !input.researchStore) {
     return { status: 'disabled', processed: 0 };
   }
+  const gate = await classifyFinalizerPopulation(input.researchStore, input.game.gameId);
+  if (gate === 'restoration') return { status: 'already_preserved', processed: 1 };
+  if (gate === 'conflict') return { status: 'conflict', processed: 1 };
+  if (gate === 'finalized') return { status: 'already_finalized', processed: 1 };
+  if (gate !== 'missing') return { status: 'failed', processed: 1 };
   const result = await finalizeHistoricalGame({
     game: input.game,
     requiredPullIds: input.requiredPullIds,
@@ -104,40 +111,29 @@ export async function executeHistoricalFinalizer(input: {
         startTime: game.start_time == null ? '' : new Date(String(game.start_time)).toISOString(),
         status: 'Final',
       };
-      const pointerKey = researchPointerKey(gameId);
-      if (input.researchStore.locate) {
-        const located = await input.researchStore.locate(pointerKey);
-        if (located === 'denied') {
-          results.push({ gameId, status: 'failed' });
-          continue;
-        }
-        if (located === 'missing') {
-          /* GetObject would be 403 for a missing key. Do not read it. */
-        } else {
-          const existing = await readPublishedResearch(input.researchStore, gameId);
-          if (existing === 'denied' || existing === 'corrupt') {
-            results.push({ gameId, status: 'failed' });
-            continue;
-          }
-          if (existing !== 'missing') {
-            const runs = await loadRuns(input, gameId);
-            const late = runs.some((run) => run.completedAt != null && run.completedAt > existing.materializedAt);
-            results.push({ gameId, status: late ? 'late_observation' : 'already_finalized' });
-            continue;
-          }
-        }
-      } else {
+      const gate = await classifyFinalizerPopulation(input.researchStore, gameId);
+      if (gate === 'restoration') {
+        results.push({ gameId, status: 'already_preserved' });
+        continue;
+      }
+      if (gate === 'conflict') {
+        results.push({ gameId, status: 'conflict' });
+        continue;
+      }
+      if (gate === 'denied' || gate === 'corrupt') {
+        results.push({ gameId, status: 'failed' });
+        continue;
+      }
+      if (gate === 'finalized') {
         const existing = await readPublishedResearch(input.researchStore, gameId);
-        if (existing === 'denied' || existing === 'corrupt') {
+        if (existing === 'denied' || existing === 'corrupt' || existing === 'missing') {
           results.push({ gameId, status: 'failed' });
           continue;
         }
-        if (existing !== 'missing') {
-          const runs = await loadRuns(input, gameId);
-          const late = runs.some((run) => run.completedAt != null && run.completedAt > existing.materializedAt);
-          results.push({ gameId, status: late ? 'late_observation' : 'already_finalized' });
-          continue;
-        }
+        const runs = await loadRuns(input, gameId);
+        const late = runs.some((run) => run.completedAt != null && run.completedAt > existing.materializedAt);
+        results.push({ gameId, status: late ? 'late_observation' : 'already_finalized' });
+        continue;
       }
       const runs = await loadRuns(input, gameId);
       const pulls = await pullsFromRuns(input.archiveStore, runs);
@@ -154,6 +150,18 @@ export async function executeHistoricalFinalizer(input: {
     return { status: 'completed', processed: results.filter((row) => row.status === 'complete').length, results };
   } finally {
     await input.query.query('SELECT pg_advisory_unlock($1::int)', [LOCK_KEY]);
+  }
+}
+
+async function classifyFinalizerPopulation(store: PropsObjectStore, gameId: string): Promise<HistoricalPopulation> {
+  const population = await selectHistoricalPopulation(store, gameId);
+  if (population !== 'restoration') return population;
+  try {
+    await readRestoration(store, gameId);
+    return 'restoration';
+  } catch (err) {
+    if (err instanceof PropsArchiveError) return 'corrupt';
+    throw err;
   }
 }
 

@@ -9,9 +9,12 @@
  */
 
 import { createHash } from 'node:crypto';
-import { publishGameArchive, type PropsObjectStore } from '@/lib/historical/props-observation-archive';
+import { selectHistoricalPopulation } from '@/lib/historical/props-historical-selection';
+import { publishGameArchive, PropsArchiveError, type PropsObjectStore } from '@/lib/historical/props-observation-archive';
 import { PROPS_OBSERVATION_SCHEMA, type PropsObservationV1 } from '@/lib/historical/props-observation';
+import { claimPublicationOwner } from '@/lib/historical/props-publication-owner';
 import { publishResearchArtifact } from '@/lib/historical/props-research-archive';
+import { readRestoration } from '@/lib/historical/props-source-archive';
 import { materializeResearch, type ResearchGame, type ResearchArtifact } from '@/lib/historical/props-research';
 
 export type PullCoverage = 'archived' | 'failed' | 'pending' | 'post_tip';
@@ -41,7 +44,7 @@ export type ArchivedPull = {
   rows: ArchivedPullRow[];
 };
 
-export type FinalizationStatus = 'complete' | 'empty' | 'incomplete' | 'pending' | 'ineligible' | 'failed';
+export type FinalizationStatus = 'complete' | 'empty' | 'incomplete' | 'pending' | 'ineligible' | 'failed' | 'already_preserved' | 'conflict';
 
 export function stableObservationId(parts: string[]): string {
   const hex = createHash('sha256').update(parts.join('|'), 'utf8').digest('hex');
@@ -98,6 +101,23 @@ export function finalizationStatus(input: {
   return input.observationCount === 0 ? 'empty' : 'complete';
 }
 
+async function populationBeforePublication(
+  store: PropsObjectStore,
+  gameId: string,
+): Promise<'missing' | 'already_preserved' | 'conflict' | 'failed'> {
+  const population = await selectHistoricalPopulation(store, gameId);
+  if (population === 'missing') return 'missing';
+  if (population === 'conflict') return 'conflict';
+  if (population !== 'restoration') return 'failed';
+  try {
+    await readRestoration(store, gameId);
+    return 'already_preserved';
+  } catch (err) {
+    if (err instanceof PropsArchiveError) return 'failed';
+    throw err;
+  }
+}
+
 export async function finalizeHistoricalGame(input: {
   game: ResearchGame;
   requiredPullIds: string[];
@@ -120,6 +140,17 @@ export async function finalizeHistoricalGame(input: {
   if (status === 'ineligible' || status === 'pending' || status === 'incomplete' || status === 'failed') {
     return { status, observations: observations.length, research: null, publication: null };
   }
+  const before = await populationBeforePublication(input.researchStore, input.game.gameId);
+  if (before !== 'missing') return { status: before, observations: observations.length, research: null, publication: null };
+  const claim = await claimPublicationOwner(input.researchStore, input.game.gameId, 'research');
+  if (claim === 'blocked') {
+    return { status: 'already_preserved', observations: observations.length, research: null, publication: null };
+  }
+  if (claim !== 'claimed' && claim !== 'owned') {
+    return { status: 'failed', observations: observations.length, research: null, publication: null };
+  }
+  const after = await populationBeforePublication(input.researchStore, input.game.gameId);
+  if (after !== 'missing') return { status: after, observations: observations.length, research: null, publication: null };
   const published = await publishGameArchive(input.observationStore, observations);
   const research = materializeResearch({
     game: input.game,
