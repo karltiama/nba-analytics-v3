@@ -1,4 +1,9 @@
 {
+  "git": {
+    "deploymentEnabled": {
+      "feat/r1-*": false
+    }
+  },
   "crons": [
     {
       "path": "/api/cron/paper-settle",
