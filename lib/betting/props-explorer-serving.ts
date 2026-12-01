@@ -8,6 +8,7 @@ import { serveLivePropsFromCurrentBoard } from '@/lib/betting/props-explorer-cur
 import { currentPropsSource } from '@/lib/props/s3-current-board/source';
 import type { CurrentBoardStore } from '@/lib/props/s3-current-board/read';
 import type { CurrentPropsObjectStore } from '@/lambda/player-props-snapshot/src/f39b/store';
+import type { PropsObjectStore } from '@/lib/historical/props-observation-archive';
 import { historicalPropsSource } from '@/lib/props/s3-closing/source';
 import type { HistoricalUnavailableGame } from '@/lib/betting/props-explorer-historical-closing';
 import { getPlayerPropModelInputs, type PlayerPropModelInputs } from '@/lib/betting/player-prop-inputs';
@@ -450,6 +451,8 @@ const movementKey = (gameId: unknown, playerId: unknown, sportsbook: unknown, pr
 /**
  * Stored over/under history for each live row's game, player, book and prop (all lines, both sides),
  * from the append-only snapshot table. One query per page, joined on the exact keys.
+ * Rows are ordered by fetched_at, then id. That order is the tie-break when one pull has
+ * two prices for the same side and line. A single price per line is unchanged.
  */
 async function loadMovementHistory(rows: PropsExplorerDbRow[]): Promise<Map<string, MovementObservation[]>> {
   const out = new Map<string, MovementObservation[]>();
@@ -481,7 +484,8 @@ async function loadMovementHistory(rows: PropsExplorerDbRow[]): Promise<Map<stri
          ON s.game_id = k.game_id AND s.player_id = k.player_id AND s.prop_type = k.prop_type
         AND lower(trim(s.sportsbook)) = k.book
       WHERE lower(s.market_type) = 'over_under'
-        AND s.line_value IS NOT NULL`,
+        AND s.line_value IS NOT NULL
+      ORDER BY s.fetched_at, s.id`,
     [list.map((k) => k[0]), list.map((k) => k[1]), list.map((k) => k[2]), list.map((k) => k[3])]
   );
   for (const o of Array.isArray(found) ? found : []) {
@@ -561,6 +565,8 @@ export type PropsExplorerRow = {
   arb: PropsExplorerArb | null;
   /** Line and price movement at this book since the first stored pull; live over/under rows only. */
   movement: PropsExplorerMovement | null;
+  /** Restoration rows distinguish a missing observation archive from an empty matched history. */
+  movementAvailability?: 'unavailable' | 'empty' | 'calculated';
   snapshotAt: string;
   marketContext: PropsMarketContext;
   lineLabel: string;
@@ -650,6 +656,8 @@ export type GetPlayerPropsForExplorerInput = {
   store?: CurrentBoardStore;
   /** Injected closing-artifact store. Ignored unless HISTORICAL_PROPS_SOURCE=s3_closing. */
   closingStore?: CurrentPropsObjectStore | null;
+  /** Injected restoration store. Used only when HISTORICAL_PROPS_SOURCE=restoration. */
+  restorationStore?: PropsObjectStore | null;
 };
 
 export type SelectedExplorerGame = {
@@ -680,7 +688,83 @@ export async function getPlayerPropsForExplorer(
   selectedGame: SelectedExplorerGame | null;
   priceScope: PriceScope;
   unavailableGames?: HistoricalUnavailableGame[];
+  historicalProvenance?: {
+    backupId: string;
+    origin: string;
+    sourceCoverage: 'unavailable';
+    sampleComplete: false;
+    reconciledAgainstCurrentProduction: boolean;
+    ambiguousDecisionClocks: number;
+  };
+  archiveRequests?: { pointer: number; object: number; elapsedMs: number; cacheHit: boolean };
 }> {
+  if (historicalPropsSource() === 's3_historical') {
+    const { selectHistoricalPopulation } = await import('@/lib/historical/props-historical-selection');
+    const { serveFinalizedHistorical } = await import('@/lib/historical/props-finalized-serving');
+    const { serveHistoricalRestoration } = await import('@/lib/historical/props-restoration-product');
+    const gameId = (input.gameId ?? '').trim();
+    if (!input.restorationStore) {
+      return {
+        rows: [],
+        totalMatching: 0,
+        marketContext: 'historical',
+        sourceTable: 's3.props_source_restoration',
+        lineLabel: 'Historical closing line',
+        dateEt: input.dateEt,
+        evSelectedTrack: resolveEvTrack(),
+        calibrationVersion: null,
+        evFetchCap: null,
+        sort: input.sort ?? 'snapshot_at',
+        selectedGame: { gameId, awayAbbr: null, homeAbbr: null, found: false },
+        priceScope: 'market',
+        unavailableGames: [{ gameId, reason: 'unconfigured' }],
+      };
+    }
+    const population = await selectHistoricalPopulation(input.restorationStore, gameId);
+    if (population === 'restoration') return serveHistoricalRestoration(input);
+    if (population === 'finalized') return serveFinalizedHistorical({ ...input, store: input.restorationStore });
+    const reason = population === 'missing' ? 'missing' : population === 'denied' ? 'denied' : population === 'conflict' ? 'conflict' : 'corrupt';
+    return {
+      rows: [],
+      totalMatching: 0,
+      marketContext: 'historical',
+      sourceTable: 's3.props_source_restoration',
+      lineLabel: 'Historical closing line',
+      dateEt: input.dateEt,
+      evSelectedTrack: resolveEvTrack(),
+      calibrationVersion: null,
+      evFetchCap: null,
+      sort: input.sort ?? 'snapshot_at',
+      selectedGame: { gameId, awayAbbr: null, homeAbbr: null, found: false },
+      priceScope: 'market',
+      unavailableGames: [{ gameId, reason }],
+    };
+  }
+  if (historicalPropsSource() === 's3_finalized') {
+    const { serveFinalizedHistorical } = await import('@/lib/historical/props-finalized-serving');
+    if (!input.restorationStore) {
+      return {
+        rows: [],
+        totalMatching: 0,
+        marketContext: 'historical',
+        sourceTable: 's3.props_research',
+        lineLabel: 'Historical closing line',
+        dateEt: input.dateEt,
+        evSelectedTrack: resolveEvTrack(),
+        calibrationVersion: null,
+        evFetchCap: null,
+        sort: input.sort ?? 'snapshot_at',
+        selectedGame: { gameId: input.gameId ?? '', awayAbbr: null, homeAbbr: null, found: false },
+        priceScope: 'market',
+        unavailableGames: [{ gameId: input.gameId ?? '', reason: 'unconfigured' }],
+      };
+    }
+    return serveFinalizedHistorical({ ...input, store: input.restorationStore });
+  }
+  if (historicalPropsSource() === 'restoration') {
+    const { serveHistoricalRestoration } = await import('@/lib/historical/props-restoration-product');
+    return serveHistoricalRestoration(input);
+  }
   const now = input.now ?? new Date();
   const todayEt = input.todayEt ?? etCalendarDate(now);
   let dateEt = input.dateEt;
