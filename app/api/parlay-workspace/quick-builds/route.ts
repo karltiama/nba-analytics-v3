@@ -152,6 +152,14 @@ export async function GET(request: NextRequest) {
         observationIds,
       }), 200));
     }
+    if (historicalPropsSource() === 's3_finalized' && currentPropsSource() !== 's3') {
+      return gate.withAuthCookies(noStore({
+        status: 'empty',
+        emptyReason: 'NO_SUCCESSFUL_PULL',
+        builds: [],
+        limitations: ['Quick Builds require the current board. Retired historical relations are not a fallback.'],
+      }));
+    }
     const result = currentPropsSource() === 's3'
       ? await loadCurrentQuickBuildsFromSlate({
           sportsbook: book!.vendor,

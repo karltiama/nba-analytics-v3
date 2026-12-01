@@ -698,6 +698,27 @@ export async function getPlayerPropsForExplorer(
   };
   archiveRequests?: { pointer: number; object: number; elapsedMs: number; cacheHit: boolean };
 }> {
+  if (historicalPropsSource() === 's3_finalized') {
+    const { serveFinalizedHistorical } = await import('@/lib/historical/props-finalized-serving');
+    if (!input.restorationStore) {
+      return {
+        rows: [],
+        totalMatching: 0,
+        marketContext: 'historical',
+        sourceTable: 's3.props_research',
+        lineLabel: 'Historical closing line',
+        dateEt: input.dateEt,
+        evSelectedTrack: resolveEvTrack(),
+        calibrationVersion: null,
+        evFetchCap: null,
+        sort: input.sort ?? 'snapshot_at',
+        selectedGame: { gameId: input.gameId ?? '', awayAbbr: null, homeAbbr: null, found: false },
+        priceScope: 'market',
+        unavailableGames: [{ gameId: input.gameId ?? '', reason: 'unconfigured' }],
+      };
+    }
+    return serveFinalizedHistorical({ ...input, store: input.restorationStore });
+  }
   if (historicalPropsSource() === 'restoration') {
     const { serveHistoricalRestoration } = await import('@/lib/historical/props-restoration-product');
     return serveHistoricalRestoration(input);

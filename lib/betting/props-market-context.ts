@@ -11,7 +11,8 @@ export type PropsServingSource =
   | 'research.prop_decision_lines'
   | 's3.player_prop_current'
   | 's3.player_prop_closing'
-  | 's3.props_source_restoration';
+  | 's3.props_source_restoration'
+  | 's3.props_research';
 
 export function etCalendarDate(d: Date = new Date()): string {
   return d.toLocaleDateString('en-CA', { timeZone: 'America/New_York' });

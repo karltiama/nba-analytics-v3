@@ -3,7 +3,7 @@ import { requireBettingAuth } from '@/lib/auth/require-betting-auth';
 import { query, queryOne } from '@/lib/db';
 import { historicalPropsSource } from '@/lib/props/s3-closing/source';
 import { configuredRestorationStore, loadRestorationGame, restorationEvalRows } from '@/lib/historical/props-restoration-product';
-import type { PlayerOutcomeFixture } from '@/lib/historical/props-restoration-eval';
+import { loadRelationalOutcomes } from '@/lib/historical/props-outcome-loader';
 
 const MAX_LIMIT = 500;
 
@@ -54,41 +54,12 @@ function buildWhere(sp: URLSearchParams): { sql: string; params: unknown[] } {
   return { sql, params };
 }
 
-async function loopbackPlayerOutcomes(gameId: string): Promise<PlayerOutcomeFixture[]> {
-  const raw = process.env.SUPABASE_DB_URL ?? '';
-  let host = '';
-  try { host = new URL(raw).hostname; } catch { return []; }
-  if (host !== '127.0.0.1' || process.env.HISTORICAL_OUTCOME_SOURCE !== 'loopback') return [];
+async function relationalPlayerOutcomes(gameId: string) {
   try {
-    const rows = await query<{
-      game_id: string;
-      player_id: string;
-      pts: number | null;
-      reb: number | null;
-      ast: number | null;
-      threes: number | null;
-      pra: number | null;
-      pa: number | null;
-      pr: number | null;
-      ra: number | null;
-    }>(
-      `SELECT game_id::text, player_id::text, pts, reb, ast, threes, pra, pa, pr, ra
-       FROM research.v_player_game_outcomes
-       WHERE game_id::text = $1`,
-      [gameId],
-    );
-    return rows.map((row) => ({
-      gameId: row.game_id,
-      playerId: row.player_id,
-      pts: row.pts,
-      reb: row.reb,
-      ast: row.ast,
-      threes: row.threes,
-      pra: row.pra,
-      pa: row.pa,
-      pr: row.pr,
-      ra: row.ra,
-    }));
+    return await loadRelationalOutcomes({
+      gameIds: [gameId],
+      query: async (sql, params) => query(sql, [...params]),
+    });
   } catch {
     return [];
   }
@@ -131,7 +102,7 @@ export async function GET(request: NextRequest) {
       }
       const store = configuredRestorationStore();
       const loaded = store ? await loadRestorationGame(store, gameId) : null;
-      const outcomes = loaded ? await loopbackPlayerOutcomes(gameId) : [];
+      const outcomes = loaded ? await relationalPlayerOutcomes(gameId) : [];
       const evaluated = loaded ? restorationEvalRows(loaded.artifact, sp.get('prop_type')?.trim() || null, outcomes) : null;
       const page = evaluated?.rows.slice(offset, offset + limit) ?? [];
       return NextResponse.json({
