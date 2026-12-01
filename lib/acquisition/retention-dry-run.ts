@@ -8,13 +8,13 @@
  * The ledger trigger rejects DELETE, and the ingest role has no DELETE grant.
  * parse_ok, parse_error, archived_at, and created_at are not fields of
  * acq_envelope.v1. Game-status reuse (M1) reads those Postgres columns.
- * Until a reviewed lookup preserves them, replayPreserved stays unset and the
- * row is blocked. HeadObject metadata and an ETag are not a SHA-256 of the
- * gzip body. Content verification has to gunzip the object and recompute
- * the envelope and body hashes with readArchivedEnvelope.
+ * Eligibility requires coldEvidence from verifyColdAcquisition. A boolean is
+ * not accepted. Evidence older than ACQ_COLD_EVIDENCE_MAX_AGE_MS is blocked.
+ * HeadObject metadata and an ETag are not a SHA-256 of the gzip body.
  */
 
 import { readArchivedEnvelope, type AcqArchiveStore } from '@/lib/acquisition/archive';
+import { ACQ_COLD_EVIDENCE_MAX_AGE_MS, type ColdReplayEvidence } from '@/lib/acquisition/cold-verify';
 import { envelopeSha256 } from '@/lib/acquisition/envelope';
 
 export const ACQUISITION_RETENTION_DAYS = 14;
@@ -98,7 +98,7 @@ export type AcquisitionRetentionCandidate = {
   pinnedByForeignKey: boolean;
   referencedByParent: boolean;
   applicationReferencesClear: boolean | null;
-  replayPreserved: boolean | null;
+  coldEvidence: ColdReplayEvidence | null;
   reconciliationPending: boolean | null;
   objectExists: boolean | null;
   archiveRequestId: string | null;
@@ -149,6 +149,27 @@ function decision(id: string, status: AcquisitionDryRunStatus, reason: string): 
   return { id, status, reason };
 }
 
+function coldEvidenceBlock(candidate: AcquisitionRetentionCandidate, now: Date): AcquisitionDryRunDecision | null {
+  const evidence = candidate.coldEvidence;
+  const id = candidate.requestId;
+  if (!evidence || evidence.ok !== true || evidence.metadataMatches !== true || evidence.reason !== 'cold_replay_verified') {
+    return decision(id, 'BLOCKED_REPLAY_DEPENDENCY', 'cold_evidence_absent');
+  }
+  const verifiedAt = Date.parse(evidence.verifiedAt);
+  if (!Number.isFinite(verifiedAt) || verifiedAt > now.getTime() || now.getTime() - verifiedAt > ACQ_COLD_EVIDENCE_MAX_AGE_MS) {
+    return decision(id, 'BLOCKED_REPLAY_DEPENDENCY', 'cold_evidence_expired');
+  }
+  if (
+    evidence.requestId !== id ||
+    evidence.providerKey !== candidate.s3Key ||
+    evidence.envelopeSha256 !== candidate.envelopeSha256 ||
+    evidence.bodySha256 !== candidate.bodySha256
+  ) {
+    return decision(id, 'BLOCKED_REPLAY_DEPENDENCY', 'cold_evidence_mismatch');
+  }
+  return null;
+}
+
 export function classifyAcquisitionRequest(
   candidate: AcquisitionRetentionCandidate,
   input: { now: Date; retentionDays?: number }
@@ -194,9 +215,8 @@ export function classifyAcquisitionRequest(
   if (candidate.contentVerified !== true || candidate.envelopeChecksumMatches !== true || candidate.bodyChecksumMatches !== true) {
     return decision(id, 'BLOCKED_ARCHIVE_INTEGRITY', 'content_checksum_not_verified');
   }
-  if (candidate.replayPreserved !== true) {
-    return decision(id, 'BLOCKED_REPLAY_DEPENDENCY', 'postgres_metadata_still_required_for_replay');
-  }
+  const evidenceBlock = coldEvidenceBlock(candidate, input.now);
+  if (evidenceBlock) return evidenceBlock;
   if (candidate.reconciliationPending !== false) {
     return decision(id, 'BLOCKED_UNKNOWN_CONTRACT', 'reconciliation_unresolved');
   }
