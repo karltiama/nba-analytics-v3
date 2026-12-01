@@ -22,7 +22,12 @@ export type HistoricalPropsSource =
 
 const RELATIONS = new Set(['raw.player_prop_snapshots_v2', 'm9b_synthetic.player_prop_snapshots_v2']);
 
-export function resolveHistoricalPropsSource(env: NodeJS.ProcessEnv = process.env): HistoricalPropsSource {
+export function resolveHistoricalPropsSource(
+  env: { HISTORICAL_PROPS_ARCHIVE?: string; COURT_CONTEXT_STORAGE_IT?: string } = {
+    HISTORICAL_PROPS_ARCHIVE: process.env.HISTORICAL_PROPS_ARCHIVE,
+    COURT_CONTEXT_STORAGE_IT: process.env.COURT_CONTEXT_STORAGE_IT,
+  }
+): HistoricalPropsSource {
   const mode = (env.HISTORICAL_PROPS_ARCHIVE ?? '').trim().toLowerCase();
   if (mode === '' || mode === 'off' || mode === 'postgres') return { kind: 'postgres' };
   if (mode === 'isolated') {
