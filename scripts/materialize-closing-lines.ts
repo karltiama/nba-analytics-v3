@@ -1,6 +1,7 @@
 import 'dotenv/config';
 import { Pool } from 'pg';
 import { materializeClosingLines } from '@/lib/prune/closing-lines';
+import { evaluatePropsRelationalMutationFence } from '@/lib/prune/env-gate';
 
 /**
  * Materializes closing-line snapshots (last pre-tip row per market) from
@@ -44,8 +45,12 @@ async function main() {
   const dbUrl = process.env.SUPABASE_DB_URL;
   if (!dbUrl) throw new Error('Missing SUPABASE_DB_URL');
 
-  const pool = new Pool({ connectionString: dbUrl });
   const execute = hasFlag('--execute');
+  if (execute && !evaluatePropsRelationalMutationFence().allowed) {
+    throw new Error('props relational mutations are closed');
+  }
+
+  const pool = new Pool({ connectionString: dbUrl });
 
   try {
     const existing = await pool.query<{ cnt: string }>(

@@ -32,6 +32,7 @@ import { parseArchiveRequiredAfter } from '@/lib/archive/player-prop-snapshot-ar
 import {
   evaluateDestructivePruneGate,
   evaluateMaterializeGate,
+  evaluatePropsRelationalMutationFence,
   type PruneEnvSnapshot,
 } from '@/lib/prune/env-gate';
 import { evaluateMaxDeleteGuard } from '@/lib/prune/max-delete-guard';
@@ -129,6 +130,29 @@ export async function runPrunePropsJob(
   const audit = emptyAudit(runId, timestamp, input.authenticated, pruneGate.snapshot);
   audit.materializeAllowed = materializeGate.allowed;
   audit.pruneAllowed = pruneGate.allowed;
+
+  const relationalFence = evaluatePropsRelationalMutationFence(env);
+  if (!relationalFence.allowed) {
+    audit.materializeAllowed = false;
+    audit.pruneAllowed = false;
+    audit.outcome = 'skipped';
+    audit.reason = relationalFence.reason;
+    logPruneAudit(audit);
+    return {
+      httpStatus: 200,
+      body: {
+        ok: true,
+        skipped: true,
+        reason: relationalFence.reason,
+        runId,
+        dataMode: pruneGate.snapshot.dataMode,
+        offseasonMode: pruneGate.snapshot.offseasonMode,
+        cronDryRun: pruneGate.snapshot.cronDryRun,
+        pruneEnabled: pruneGate.snapshot.pruneEnabled,
+      },
+      audit,
+    };
+  }
 
   if (!pruneGate.allowed) {
     // Still allow materialize-only when live flags are explicit but PRUNE_ENABLED is off.

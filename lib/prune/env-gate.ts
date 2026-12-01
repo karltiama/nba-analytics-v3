@@ -127,6 +127,29 @@ export function evaluateDestructivePruneGate(
   return { allowed: true, reason: 'destructive prune permitted', snapshot };
 }
 
+/**
+ * Props closing-line inserts and raw snapshot deletes stay closed unless this
+ * process is explicitly opened. Unset does not mean open. This is independent
+ * of CRON_DRY_RUN, which also skips unrelated cron work.
+ */
+export function evaluatePropsRelationalMutationFence(
+  env: Record<string, string | undefined> = process.env
+): GateDecision {
+  const snapshot = readPruneEnvSnapshot(env);
+  if (env.PROPS_RELATIONAL_MUTATIONS?.trim() === 'open') {
+    return {
+      allowed: true,
+      reason: 'props relational mutations explicitly open',
+      snapshot,
+    };
+  }
+  return {
+    allowed: false,
+    reason: 'props relational mutations are closed',
+    snapshot,
+  };
+}
+
 export const PRUNE_ENV_DEFAULTS = {
   maxDeletePercent: DEFAULT_MAX_DELETE_PERCENT,
   maxDeleteRows: DEFAULT_MAX_DELETE_ROWS,

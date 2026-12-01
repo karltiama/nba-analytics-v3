@@ -10,6 +10,7 @@ function liveEnv(overrides: Record<string, string | undefined> = {}) {
     DATA_MODE: 'live_api',
     OFFSEASON_MODE: '0',
     CRON_DRY_RUN: '0',
+    PROPS_RELATIONAL_MUTATIONS: 'open',
     NBA_RAW_PREFIX: 'raw',
     ...overrides,
   };
@@ -99,14 +100,30 @@ function defaultSqlHandler(state: {
 }
 
 describe('runPrunePropsJob', () => {
-  it('skips mutations when PRUNE_ENABLED missing and live flags missing', async () => {
+  it('does not query when props relational mutations are closed', async () => {
     const pool = makePool(async () => {
       throw new Error('should not query');
     });
     const result = await runPrunePropsJob({
       pool,
       authenticated: true,
-      env: {},
+      env: liveEnv({ PROPS_RELATIONAL_MUTATIONS: undefined }),
+      s3: null,
+    });
+    expect(result.body.skipped).toBe(true);
+    expect(String(result.body.reason)).toMatch(/closed/);
+    expect(result.audit.materializeAllowed).toBe(false);
+    expect(result.audit.pruneAllowed).toBe(false);
+  });
+
+  it('skips mutations when the fence is open but PRUNE_ENABLED and live flags are missing', async () => {
+    const pool = makePool(async () => {
+      throw new Error('should not query');
+    });
+    const result = await runPrunePropsJob({
+      pool,
+      authenticated: true,
+      env: { PROPS_RELATIONAL_MUTATIONS: 'open' },
       s3: null,
     });
     expect(result.body.skipped).toBe(true);

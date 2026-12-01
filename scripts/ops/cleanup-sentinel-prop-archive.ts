@@ -15,6 +15,7 @@ import {
   S3Client,
 } from '@aws-sdk/client-s3';
 import { Pool } from 'pg';
+import { evaluatePropsRelationalMutationFence } from '@/lib/prune/env-gate';
 
 export const SENTINEL_GAME_ID = '999000001';
 export const SENTINEL_PULL_RUN_ID = 575;
@@ -161,6 +162,9 @@ async function main() {
     if (!execute) {
       console.log('Dry-run only. Re-run with --execute to delete.');
       return;
+    }
+    if (!evaluatePropsRelationalMutationFence().allowed) {
+      throw new Error('props relational mutations are closed');
     }
 
     for (const v of versions) {
