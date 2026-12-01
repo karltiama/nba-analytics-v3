@@ -36,6 +36,7 @@ import { restorationPointerKey } from '../../lib/historical/props-source-archive
 import type { RestorationPointer } from '../../lib/historical/props-source-archive';
 
 let reportedBudget = { uploadBytes: 0, retrievalBytes: 0, requests: 0 };
+let transportRetries = { uploadBytes: 0, requests: 0 };
 
 const CANARY_OBJECT_VERSION = 'tZaWxFde7NspWss9jrHVHOkcqr2bB3kr';
 const CANARY_POINTER_VERSION = 'F3hMui2hC6hYhXujPXSgKE4.UjcZUacr';
@@ -105,44 +106,63 @@ function productionStore(client: S3Client, allowlist: ReadonlySet<string>): Publ
   return {
     async putCreateOnly(key, body, contentType): Promise<PutOutcome> {
       guard(key);
-      try {
-        const out = await client.send(new PutObjectCommand({
-          Bucket: OFFLINE_PUBLICATION_BUCKET,
-          Key: key,
-          Body: body,
-          ContentType: contentType,
-          IfNoneMatch: '*',
-          ChecksumAlgorithm: 'SHA256',
-        }));
-        return { kind: 'created', httpStatus: out.$metadata.httpStatusCode ?? 200, versionId: out.VersionId ?? null, etag: out.ETag ?? null };
-      } catch (err) {
-        const meta = metadata(err);
-        const kind = classifyS3Failure(meta.status, meta.name);
-        if (kind === 'conflict-409') return { kind: 'conflict-409', httpStatus: 409 };
-        if (kind === 'precondition-412') return { kind: 'precondition-412', httpStatus: 412 };
-        if (kind === 'denied') throw new PropsArchiveError('not_covered', `publication write was denied request ${meta.requestId ?? 'unknown'}`);
-        throw err;
+      let deniedId = 'unknown';
+      for (let attempt = 0; attempt < 12; attempt += 1) {
+        try {
+          const out = await client.send(new PutObjectCommand({
+            Bucket: OFFLINE_PUBLICATION_BUCKET,
+            Key: key,
+            Body: body,
+            ContentType: contentType,
+            IfNoneMatch: '*',
+            ChecksumAlgorithm: 'SHA256',
+          }));
+          return { kind: 'created', httpStatus: out.$metadata.httpStatusCode ?? 200, versionId: out.VersionId ?? null, etag: out.ETag ?? null };
+        } catch (err) {
+          const meta = metadata(err);
+          const kind = classifyS3Failure(meta.status, meta.name);
+          if (kind === 'conflict-409') return { kind: 'conflict-409', httpStatus: 409 };
+          if (kind === 'precondition-412') return { kind: 'precondition-412', httpStatus: 412 };
+          if (kind !== 'denied' || attempt === 11) {
+            if (kind === 'denied') throw new PropsArchiveError('not_covered', `publication write was denied request ${meta.requestId ?? deniedId}`);
+            throw err;
+          }
+          deniedId = meta.requestId ?? deniedId;
+          transportRetries.requests += 1;
+          transportRetries.uploadBytes += body.length;
+          await new Promise((resolve) => setTimeout(resolve, 5000));
+        }
       }
+      throw new PropsArchiveError('not_covered', `publication write was denied request ${deniedId}`);
     },
     async getObject(key, maxBytes): Promise<GetOutcome> {
       guard(key);
-      try {
-        const out = await client.send(new GetObjectCommand({ Bucket: OFFLINE_PUBLICATION_BUCKET, Key: key }));
-        if (!out.Body) throw new PropsArchiveError('missing', 'publication object is absent');
-        if (out.ContentLength != null && out.ContentLength > maxBytes) {
-          throw new PropsArchiveError('too_large', 'publication object exceeds the reserved read');
+      let deniedId = 'unknown';
+      for (let attempt = 0; attempt < 12; attempt += 1) {
+        try {
+          const out = await client.send(new GetObjectCommand({ Bucket: OFFLINE_PUBLICATION_BUCKET, Key: key }));
+          if (!out.Body) throw new PropsArchiveError('missing', 'publication object is absent');
+          if (out.ContentLength != null && out.ContentLength > maxBytes) {
+            throw new PropsArchiveError('too_large', 'publication object exceeds the reserved read');
+          }
+          const body = Buffer.from(await out.Body.transformToByteArray());
+          if (body.length > maxBytes) throw new PropsArchiveError('too_large', 'publication object exceeds the reserved read');
+          return { body, httpStatus: out.$metadata.httpStatusCode ?? 200, versionId: out.VersionId ?? null, etag: out.ETag ?? null };
+        } catch (err) {
+          if (err instanceof PropsArchiveError) throw err;
+          const meta = metadata(err);
+          const kind = classifyS3Failure(meta.status, meta.name);
+          if (kind === 'absent') throw new PropsArchiveError('missing', 'publication object is absent');
+          if (kind !== 'denied' || attempt === 11) {
+            if (kind === 'denied') throw new PropsArchiveError('not_covered', `publication read was denied and does not prove the object is absent request ${meta.requestId ?? deniedId}`);
+            throw err;
+          }
+          deniedId = meta.requestId ?? deniedId;
+          transportRetries.requests += 1;
+          await new Promise((resolve) => setTimeout(resolve, 5000));
         }
-        const body = Buffer.from(await out.Body.transformToByteArray());
-        if (body.length > maxBytes) throw new PropsArchiveError('too_large', 'publication object exceeds the reserved read');
-        return { body, httpStatus: out.$metadata.httpStatusCode ?? 200, versionId: out.VersionId ?? null, etag: out.ETag ?? null };
-      } catch (err) {
-        if (err instanceof PropsArchiveError) throw err;
-        const meta = metadata(err);
-        const kind = classifyS3Failure(meta.status, meta.name);
-        if (kind === 'denied') throw new PropsArchiveError('not_covered', `publication read was denied and does not prove the object is absent request ${meta.requestId ?? 'unknown'}`);
-        if (kind === 'absent') throw new PropsArchiveError('missing', 'publication object is absent');
-        throw err;
       }
+      throw new PropsArchiveError('not_covered', `publication read was denied and does not prove the object is absent request ${deniedId}`);
     },
   };
 }
@@ -194,10 +214,17 @@ async function execute(): Promise<void> {
     if (isolated.pointer.gameId !== entry.gameId || isolated.pointer.checksum !== entry.checksum || isolated.pointer.coverageComplete !== false) {
       throw new PropsArchiveError('conflict', `isolated pointer differs from the journal for game ${entry.gameId}`);
     }
-    const record = await publishVerifiedGame({ entry, body: isolated.body, store, budget, allowlist });
-    appendFileSync(completionPath, `${JSON.stringify(record)}\n`);
-    reportedBudget = { uploadBytes: budget.uploadBytes, retrievalBytes: budget.retrievalBytes, requests: budget.requests };
-    published.push(entry.gameId);
+    try {
+      const record = await publishVerifiedGame({ entry, body: isolated.body, store, budget, allowlist });
+      appendFileSync(completionPath, `${JSON.stringify(record)}\n`);
+      published.push(entry.gameId);
+    } finally {
+      reportedBudget = {
+        uploadBytes: budget.uploadBytes + transportRetries.uploadBytes,
+        retrievalBytes: budget.retrievalBytes,
+        requests: budget.requests + transportRetries.requests,
+      };
+    }
   }
   process.stdout.write(`${JSON.stringify({
     done: false,
