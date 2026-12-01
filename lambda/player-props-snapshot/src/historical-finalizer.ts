@@ -10,8 +10,8 @@ import path from 'node:path';
 import { GetObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import pg from 'pg';
 import { finalizeHistoricalGame, type ArchivedPull } from '@/lib/historical/props-lifecycle';
-import { productionPropsObjectStore, s3PropsObjectStore, type PropsObjectStore } from '@/lib/historical/props-observation-archive';
-import { readResearchArtifact } from '@/lib/historical/props-research-archive';
+import { productionPropsObjectStore, PropsArchiveError, s3PropsObjectStore, type PropsObjectStore } from '@/lib/historical/props-observation-archive';
+import { readResearchArtifact, researchPointerKey } from '@/lib/historical/props-research-archive';
 import type { ResearchGame } from '@/lib/historical/props-research';
 import { verifyStoredArchive, type ArchivePutStore } from './player-prop-snapshot-archive';
 
@@ -104,14 +104,40 @@ export async function executeHistoricalFinalizer(input: {
         startTime: game.start_time == null ? '' : new Date(String(game.start_time)).toISOString(),
         status: 'Final',
       };
-      try {
-        const existing = await readResearchArtifact(input.researchStore, gameId);
-        const runs = await loadRuns(input, gameId);
-        const late = runs.some((run) => run.completedAt != null && run.completedAt > existing.artifact.materializedAt);
-        results.push({ gameId, status: late ? 'late_observation' : 'already_finalized' });
-        continue;
-      } catch {
-        /* no published research artifact yet */
+      const pointerKey = researchPointerKey(gameId);
+      if (input.researchStore.locate) {
+        const located = await input.researchStore.locate(pointerKey);
+        if (located === 'denied') {
+          results.push({ gameId, status: 'failed' });
+          continue;
+        }
+        if (located === 'missing') {
+          /* GetObject would be 403 for a missing key. Do not read it. */
+        } else {
+          const existing = await readPublishedResearch(input.researchStore, gameId);
+          if (existing === 'denied' || existing === 'corrupt') {
+            results.push({ gameId, status: 'failed' });
+            continue;
+          }
+          if (existing !== 'missing') {
+            const runs = await loadRuns(input, gameId);
+            const late = runs.some((run) => run.completedAt != null && run.completedAt > existing.materializedAt);
+            results.push({ gameId, status: late ? 'late_observation' : 'already_finalized' });
+            continue;
+          }
+        }
+      } else {
+        const existing = await readPublishedResearch(input.researchStore, gameId);
+        if (existing === 'denied' || existing === 'corrupt') {
+          results.push({ gameId, status: 'failed' });
+          continue;
+        }
+        if (existing !== 'missing') {
+          const runs = await loadRuns(input, gameId);
+          const late = runs.some((run) => run.completedAt != null && run.completedAt > existing.materializedAt);
+          results.push({ gameId, status: late ? 'late_observation' : 'already_finalized' });
+          continue;
+        }
       }
       const runs = await loadRuns(input, gameId);
       const pulls = await pullsFromRuns(input.archiveStore, runs);
@@ -128,6 +154,21 @@ export async function executeHistoricalFinalizer(input: {
     return { status: 'completed', processed: results.filter((row) => row.status === 'complete').length, results };
   } finally {
     await input.query.query('SELECT pg_advisory_unlock($1::int)', [LOCK_KEY]);
+  }
+}
+
+async function readPublishedResearch(
+  store: PropsObjectStore,
+  gameId: string,
+): Promise<{ materializedAt: string } | 'missing' | 'denied' | 'corrupt'> {
+  try {
+    const existing = await readResearchArtifact(store, gameId);
+    return { materializedAt: existing.artifact.materializedAt };
+  } catch (err) {
+    if (err instanceof PropsArchiveError && err.code === 'missing') return 'missing';
+    if (err instanceof PropsArchiveError && err.code === 'not_covered') return 'denied';
+    if (err instanceof PropsArchiveError) return 'corrupt';
+    throw err;
   }
 }
 
