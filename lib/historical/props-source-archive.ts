@@ -7,6 +7,7 @@
 import type { ClientBase } from 'pg';
 import { PropsArchiveError, type PropsObjectStore } from '@/lib/historical/props-observation-archive';
 import { PROPS_ARCHIVE_MAX_COMPRESSED_BYTES, PROPS_ARCHIVE_MAX_DECOMPRESSED_BYTES, PROPS_ARCHIVE_MAX_POINTER_BYTES, sha256Buffer } from '@/lib/historical/props-observation';
+import { claimPublicationOwner } from '@/lib/historical/props-publication-owner';
 import {
   CLOSING_CASTS,
   CLOSING_COLUMNS,
@@ -252,6 +253,10 @@ export async function publishRestoration(
   artifact: SourceRestorationArtifact,
   input: { coverageComplete: boolean }
 ): Promise<{ status: 'created' | 'idempotent'; requests: number; compressedBytes: number; logicalBytes: number; pointer: RestorationPointer }> {
+  const claim = await claimPublicationOwner(store, artifact.gameId, 'restoration');
+  if (claim === 'blocked') throw new PropsArchiveError('conflict', 'restoration publication does not own this game');
+  if (claim === 'corrupt') throw new PropsArchiveError('corrupt', 'publication owner is unreadable');
+  if (claim === 'denied') throw new PropsArchiveError('not_covered', 'publication owner is not writable');
   const encoded = encodeRestoration(artifact);
   const key = restorationObjectKey(artifact.gameId, encoded.sha256);
   let requests = 1;

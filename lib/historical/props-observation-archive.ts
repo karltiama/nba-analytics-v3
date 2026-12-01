@@ -289,13 +289,19 @@ export function productionPropsObjectStore(client: S3Client, bucket: string): Pr
   if (bucket !== PRODUCTION_PROPS_BUCKET) {
     throw new PropsArchiveError('not_covered', 'production props archive refuses a different bucket');
   }
-  const allowed = (key: string) => /^historical-props\/schema=props-(?:observations|research)\.v1\/game=[0-9]+\/(?:objects\/[0-9a-f]{64}\.json\.gz|published\.json)$/.test(key);
-  const guard = (key: string) => {
-    if (!allowed(key)) throw new PropsArchiveError('not_covered', 'production props archive key is outside the historical namespace');
+  const writable = (key: string) => /^historical-props\/schema=props-(?:observations|research)\.v1\/game=[0-9]+\/(?:objects\/[0-9a-f]{64}\.json\.gz|published\.json)$/.test(key)
+    || /^historical-props\/schema=props-publication-owner\.v1\/game=[0-9]+\/published\.json$/.test(key);
+  const readable = (key: string) => writable(key)
+    || /^historical-props\/schema=props-source-restoration\.v1\/game=[0-9]+\/(?:objects\/[0-9a-f]{64}\.json\.gz|published\.json)$/.test(key);
+  const guardWrite = (key: string) => {
+    if (!writable(key)) throw new PropsArchiveError('not_covered', 'production props archive key is outside the historical namespace');
+  };
+  const guardRead = (key: string) => {
+    if (!readable(key)) throw new PropsArchiveError('not_covered', 'production props archive key is outside the historical namespace');
   };
   return {
     async putIfAbsent(key, body, contentType) {
-      guard(key);
+      guardWrite(key);
       if (!key.includes('/objects/')) throw new PropsArchiveError('not_covered', 'production object create is only for content-addressed objects');
       try {
         await client.send(new PutObjectCommand({ Bucket: bucket, Key: key, Body: body, ContentType: contentType, IfNoneMatch: '*' }));
@@ -306,7 +312,7 @@ export function productionPropsObjectStore(client: S3Client, bucket: string): Pr
       }
     },
     async putPointer(key, body, match) {
-      guard(key);
+      guardWrite(key);
       if (!key.endsWith('/published.json')) throw new PropsArchiveError('not_covered', 'production pointer update is only for published.json');
       try {
         await client.send(new PutObjectCommand({
@@ -323,14 +329,14 @@ export function productionPropsObjectStore(client: S3Client, bucket: string): Pr
       }
     },
     async locate(key) {
-      guard(key);
+      guardRead(key);
       if (!isHistoricalPointerKey(key)) {
         throw new PropsArchiveError('not_covered', 'production props discovery is only for one published pointer');
       }
       return discoverExactPointer(client, bucket, key);
     },
     async get(key, maxBytes) {
-      guard(key);
+      guardRead(key);
       try {
         const out = await client.send(new GetObjectCommand({ Bucket: bucket, Key: key }));
         if (!out.Body) return null;
