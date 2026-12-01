@@ -55,7 +55,7 @@ export type PropsGameObject = {
   rows: PropsObservationV1[];
 };
 
-export type PropsObjectGet = { body: Buffer; etag: string };
+export type PropsObjectGet = { body: Buffer; etag: string; contentType?: string; checksumSha256?: string };
 
 export type PropsObjectStore = {
   putIfAbsent(key: string, body: Buffer, contentType: string): Promise<'created' | 'exists'>;

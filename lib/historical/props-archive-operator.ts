@@ -22,6 +22,8 @@ export type ArchiveCommand = {
   target: string;
   gameId: string;
   mode: ArchiveMode;
+  authorizationPath: string | null;
+  credentialsPath: string | null;
 };
 
 export type OperatorResult = {
@@ -49,6 +51,8 @@ export function parseArchiveArgs(argv: string[]): ArchiveCommand {
   let target = '';
   let gameId = '';
   let mode: ArchiveMode | null = null;
+  let authorizationPath: string | null = null;
+  let credentialsPath: string | null = null;
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
     if (arg === '--plan' || arg === '--execute' || arg === '--verify') {
@@ -67,13 +71,29 @@ export function parseArchiveArgs(argv: string[]): ArchiveCommand {
       index += 1;
       continue;
     }
+    if (arg === '--authorization') {
+      if (authorizationPath) throw new PropsArchiveError('not_covered', 'archival command accepts one authorization');
+      authorizationPath = argv[index + 1] ?? '';
+      index += 1;
+      continue;
+    }
+    if (arg === '--credentials') {
+      if (credentialsPath) throw new PropsArchiveError('not_covered', 'archival command accepts one credential file');
+      credentialsPath = argv[index + 1] ?? '';
+      index += 1;
+      continue;
+    }
     throw new PropsArchiveError('not_covered', 'archival command received an unknown argument');
   }
   if (!mode) throw new PropsArchiveError('not_covered', 'archival command requires a mode');
   if (gameId === '*' || gameId === 'all') throw new PropsArchiveError('not_covered', 'archival command refuses an all-games export');
   if (!/^[0-9]+$/.test(gameId)) throw new PropsArchiveError('not_covered', 'archival command requires one numeric game id');
   if (!target) throw new PropsArchiveError('not_covered', 'archival command requires a target');
-  return { target, gameId, mode };
+  if (target === 'canary' && gameId !== '21717922') throw new PropsArchiveError('not_covered', 'canary archival accepts only game 21717922');
+  if (target !== 'canary' && (authorizationPath || credentialsPath)) throw new PropsArchiveError('not_covered', 'production archival is not authorized');
+  if (target === 'canary' && mode === 'plan' && (authorizationPath || credentialsPath)) throw new PropsArchiveError('not_covered', 'canary plan does not accept write credentials');
+  if (target === 'canary' && mode !== 'plan' && (!authorizationPath || !credentialsPath)) throw new PropsArchiveError('not_covered', 'canary execution requires the reviewed authorization');
+  return { target, gameId, mode, authorizationPath, credentialsPath };
 }
 
 export function authorizeArchiveTarget(input: { target: string; bucket: string; host: string }): 'isolated' {

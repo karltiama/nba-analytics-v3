@@ -4,6 +4,7 @@ import { MemoryPropsObjectStore, PropsArchiveError } from '@/lib/historical/prop
 import { sha256Buffer } from '@/lib/historical/props-observation';
 import { evaluateOperatorCoverage, recoverAttempt } from '@/lib/historical/props-coverage';
 import { authorizeArchiveTarget, assertReviewedCanaryPlan, parseArchiveArgs } from '@/lib/historical/props-archive-operator';
+import { assertArchivalTarget, assertCanarySource, s3CanaryObjectStore, type CanaryAuthorization } from '@/lib/historical/props-canary-authorization';
 import { SNAPSHOT_COLUMNS, SNAPSHOT_UDTS, assertRelationContract } from '@/lib/historical/props-source-restoration';
 import {
   publishRestoration,
@@ -31,7 +32,7 @@ function artifact(gameId = '940001') {
 }
 
 describe('historical archive operator safety', () => {
-  it('refuses production, every game, and a second game id', () => {
+  it('refuses production, every game, and a second game id', async () => {
     expect(() => parseArchiveArgs(['--target', 'isolated', '--game', '*', '--plan'])).toThrow(/all-games/);
     expect(() => parseArchiveArgs(['--target', 'isolated', '--game', '1', '--game', '2', '--plan'])).toThrow(/one game/);
     expect(parseArchiveArgs(['--target', 'isolated', '--game', '940001', '--plan']).mode).toBe('plan');
@@ -61,6 +62,34 @@ describe('historical archive operator safety', () => {
       expiresAt: '2026-12-01T00:00:00.000Z',
       now: '2026-12-02T00:00:00.000Z',
     })).toThrow(/expired/);
+    expect(() => assertArchivalTarget('production')).toThrow(/not authorized/);
+    expect(assertArchivalTarget('isolated')).toBe('isolated');
+    const authorization = {
+      gameId: '21717922',
+      commit: 'a'.repeat(40),
+      account: '260029269390',
+      bucket: 'nba-analytics-data-260029269390',
+      prefix: 'historical-props/schema=props-source-restoration.v1/game=21717922/',
+      roleArn: 'arn:aws:iam::260029269390:role/court-context-props-archive-canary',
+      snapshotCount: 6067,
+      closingCount: 862,
+      firstSeenCount: 862,
+      sourceChecksum: 'b'.repeat(64),
+      plannedAt: '2026-12-01T04:00:00.000Z',
+      expiresAt: '2026-12-01T04:20:00.000Z',
+      maxRows: 20000,
+      maxLogicalBytes: 8000000,
+      maxCompressedBytes: 2000000,
+      maxPointerBytes: 65536,
+      maxS3Attempts: 20,
+      maxDbTransferBytes: 32000000,
+    } satisfies CanaryAuthorization;
+    expect(() => assertCanarySource(authorization, { snapshotCount: 6067, closingCount: 862, firstSeenCount: 862, checksum: 'c'.repeat(64) }, '2026-12-01T04:05:00.000Z', authorization.commit)).toThrow(/reviewed plan/);
+    expect(() => assertCanarySource({ ...authorization, expiresAt: '2026-12-01T05:00:00.000Z' }, { snapshotCount: 6067, closingCount: 862, firstSeenCount: 862, checksum: authorization.sourceChecksum }, '2026-12-01T04:05:00.000Z', authorization.commit)).toThrow(/30 minutes/);
+    const log = { used: 0, calls: [] };
+    const store = s3CanaryObjectStore({ send() { throw new Error('sent'); } } as never, authorization.bucket, log);
+    await expect(store.putIfAbsent('historical-props/schema=props-observations.v1/game=21717922/objects/x', Buffer.from('a'), 'text/plain')).rejects.toThrow(/outside game/);
+    expect(log.used).toBe(0);
   });
 
   it('keeps an omitted or failed pull incomplete, and recovers only the same pull id', () => {

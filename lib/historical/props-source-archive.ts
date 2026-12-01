@@ -45,6 +45,9 @@ const ALLOWED_RELATIONS = new Set([
   'm10b_restore.player_prop_snapshots_v2',
   'm10b_restore.prop_decision_lines',
   'm10b_restore.prop_first_seen_lines',
+  'm10c2_canary.player_prop_snapshots_v2',
+  'm10c2_canary.prop_decision_lines',
+  'm10c2_canary.prop_first_seen_lines',
 ]);
 
 export type RestorationPointer = {
