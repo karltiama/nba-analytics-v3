@@ -154,7 +154,7 @@ function productionStore(client: S3Client, allowlist: ReadonlySet<string>): Publ
           const kind = classifyS3Failure(meta.status, meta.name);
           if (kind === 'absent') throw new PropsArchiveError('missing', 'publication object is absent');
           if (kind !== 'denied' || attempt === 11) {
-            if (kind === 'denied') throw new PropsArchiveError('not_covered', `publication read was denied and does not prove the object is absent request ${meta.requestId ?? deniedId}`);
+            if (kind === 'denied') throw new PropsArchiveError('not_covered', `publication read was denied and does not prove the object is absent key ${key} request ${meta.requestId ?? deniedId}`);
             throw err;
           }
           deniedId = meta.requestId ?? deniedId;
