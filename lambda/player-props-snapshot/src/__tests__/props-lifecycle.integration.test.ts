@@ -5,7 +5,8 @@ import { Pool } from 'pg';
 import { afterAll, describe, expect, it } from 'vitest';
 import type { SQSRecord } from 'aws-lambda';
 import { createStorageItPgClient, createStorageItS3Client, loadStorageItEnv, type StorageItConfig } from '../../../../lib/acquisition/storage-it';
-import { s3PropsObjectStore } from '../../../../lib/historical/props-observation-archive';
+import { readPublishedGame, s3PropsObjectStore } from '../../../../lib/historical/props-observation-archive';
+import { readResearchArtifact } from '../../../../lib/historical/props-research-archive';
 import { betWon, type ResearchGame } from '../../../../lib/historical/props-research';
 import { movementFor, quickBuildObservations } from '../../../../lib/historical/props-observation';
 import { finalizeHistoricalGame, observationsFromPulls, type ArchivedPull } from '../../../../lib/historical/props-lifecycle';
@@ -91,6 +92,10 @@ service('integrated props lifecycle on isolated storage', () => {
       'current/source=balldontlie/league=nba/entity=player_prop_current/game_id=930001/',
       'historical-props/schema=props-observations.v1/game=930001/',
       'historical-props/schema=props-research.v1/game=930001/',
+      'raw/source=balldontlie/league=nba/season=2026/entity=player_prop_snapshots/game_date=2026-12-16/game_id=930002/',
+      'current/source=balldontlie/league=nba/entity=player_prop_current/game_id=930002/',
+      'historical-props/schema=props-observations.v1/game=930002/',
+      'historical-props/schema=props-research.v1/game=930002/',
     ]) {
       const listed = await s3.send(new ListObjectsV2Command({ Bucket: config.s3Bucket, Prefix: prefix }));
       for (const item of listed.Contents ?? []) {
@@ -100,9 +105,9 @@ service('integrated props lifecycle on isolated storage', () => {
     const pg = createStorageItPgClient(config);
     await pg.connect();
     try {
-      await pg.query(`DELETE FROM raw.player_prop_game_runs WHERE game_id = '930001'`);
-      await pg.query(`DELETE FROM raw.player_prop_pull_runs WHERE game_ids_queried @> ARRAY['930001']::text[]`);
-      await pg.query(`DELETE FROM analytics.games WHERE game_id = '930001'`);
+      await pg.query(`DELETE FROM raw.player_prop_game_runs WHERE game_id IN ('930001', '930002')`);
+      await pg.query(`DELETE FROM raw.player_prop_pull_runs WHERE game_ids_queried && ARRAY['930001','930002']::text[]`);
+      await pg.query(`DELETE FROM analytics.games WHERE game_id IN ('930001', '930002')`);
     } finally {
       await pg.end();
     }
@@ -501,4 +506,228 @@ service('integrated props lifecycle on isolated storage', () => {
       process.env.BDL_RATE_LIMIT_MAX_RETRIES = previous.retries;
     }
   }, 180_000);
+
+  it('publishes observation and research archives for a complete required-pull set', async () => {
+    config = loadStorageItEnv(envFile);
+    const completePool = new Pool({
+      host: config.pgHost,
+      port: config.pgPort,
+      database: config.pgDatabase,
+      user: config.pgUser,
+      password: config.pgPassword,
+      ssl: false,
+      max: 2,
+      connectionTimeoutMillis: 5000,
+    });
+    const previous = {
+      interval: process.env.BDL_RATE_LIMIT_INTERVAL_MS,
+      requests: process.env.BDL_RATE_LIMIT_MAX_REQUESTS,
+      burst: process.env.BDL_RATE_LIMIT_BURST,
+      retries: process.env.BDL_RATE_LIMIT_MAX_RETRIES,
+    };
+    process.env.BDL_RATE_LIMIT_INTERVAL_MS = '13000';
+    process.env.BDL_RATE_LIMIT_MAX_REQUESTS = '1';
+    process.env.BDL_RATE_LIMIT_BURST = '1';
+    process.env.BDL_RATE_LIMIT_MAX_RETRIES = '0';
+    try {
+      await completePool.query('CREATE SCHEMA IF NOT EXISTS raw');
+      await completePool.query('CREATE SCHEMA IF NOT EXISTS analytics');
+      await completePool.query(`
+        CREATE TABLE IF NOT EXISTS raw.player_prop_pull_runs (
+          pull_run_id bigserial PRIMARY KEY,
+          pulled_at timestamptz NOT NULL DEFAULT now(),
+          provider text NOT NULL DEFAULT 'balldontlie',
+          game_ids_queried text[],
+          rows_returned integer,
+          rows_stored integer,
+          status text NOT NULL DEFAULT 'started',
+          error_message text,
+          metadata jsonb,
+          completed_at timestamptz
+        )
+      `);
+      await completePool.query(`
+        CREATE TABLE IF NOT EXISTS raw.player_prop_game_runs (
+          pull_run_id bigint NOT NULL REFERENCES raw.player_prop_pull_runs(pull_run_id),
+          game_id text NOT NULL,
+          status text NOT NULL DEFAULT 'started',
+          rows_fetched integer NOT NULL DEFAULT 0,
+          rows_stored integer NOT NULL DEFAULT 0,
+          rows_archived integer NOT NULL DEFAULT 0,
+          archive_object_count integer NOT NULL DEFAULT 0,
+          archive_completed_at timestamptz,
+          archive_status text NOT NULL DEFAULT 'pending',
+          archive_error text,
+          archive_key text,
+          error_message text,
+          provider_attempts integer NOT NULL DEFAULT 0,
+          universe text,
+          started_at timestamptz NOT NULL DEFAULT now(),
+          completed_at timestamptz,
+          updated_at timestamptz NOT NULL DEFAULT now(),
+          PRIMARY KEY (pull_run_id, game_id)
+        )
+      `);
+      await completePool.query(`
+        CREATE TABLE IF NOT EXISTS analytics.games (
+          game_id text PRIMARY KEY,
+          season text NOT NULL,
+          start_time timestamptz,
+          status text,
+          home_team_id integer,
+          away_team_id integer
+        )
+      `);
+      await completePool.query(
+        `INSERT INTO analytics.games (game_id, season, start_time, status, home_team_id, away_team_id)
+         VALUES ('930002', '2026', '2026-12-16T23:00:00Z', 'Scheduled', 1, 2)
+         ON CONFLICT (game_id) DO UPDATE SET status = 'Scheduled', start_time = EXCLUDED.start_time`
+      );
+      const counts = { get: 0, put: 0, getBytes: 0, putBytes: 0, providerBytes: 0, pullPuts: 0, pullPutBytes: 0, currentPuts: 0, currentPutBytes: 0 };
+      const store = minioBoard(createStorageItS3Client(config), config.s3Bucket, counts);
+      const env: LambdaEnv = {
+        dbUrl: 'postgres://isolated',
+        apiKey: 'not-used',
+        preferredVendor: 'draftkings',
+        storePropRawJson: true,
+        propRawJsonSampleRate: 1,
+        s3ArchiveEnabled: true,
+        nbaDataBucket: config.s3Bucket,
+        nbaRawPrefix: 'raw',
+        awsRegion: 'us-east-1',
+      };
+      const record = { messageId: 'm10b-complete', attributes: { ApproximateReceiveCount: '1' } } as SQSRecord;
+      const required: number[] = [];
+      const schedule = [
+        { observedAt: '2026-12-16T16:00:00.000Z', alternate: false },
+        { observedAt: '2026-12-16T22:00:00.000Z', alternate: true },
+      ];
+      for (const slot of schedule) {
+        const runId = await createPullRun(completePool, ['930002']);
+        await createGameRun(completePool, runId, '930002');
+        const rows: BdlPlayerPropRow[] = [{
+          id: runId,
+          game_id: 930002,
+          player_id: 1,
+          vendor: 'draftkings',
+          prop_type: 'points',
+          line_value: '18.5',
+          market: { type: 'over_under', over_odds: -110, under_odds: -110 },
+          updated_at: slot.observedAt,
+        }];
+        if (slot.alternate) {
+          rows.push({
+            id: runId + 1,
+            game_id: 930002,
+            player_id: 1,
+            vendor: 'draftkings',
+            prop_type: 'points',
+            line_value: '24.5',
+            market: { type: 'over_under', over_odds: -130, under_odds: 110 },
+            updated_at: slot.observedAt,
+          });
+        }
+        const outcome = await runS3CurrentPublication({
+          pool: completePool,
+          env,
+          record,
+          msg: { runId, gameId: '930002', bdlGameId: 930002, date: '2026-12-16' },
+          deadlineMs: undefined,
+          deps: {
+            currentBoardStore: store,
+            admit: async () => ({ mode: 'current_only', reason: 'isolated', pressure: 'ok', boundBytes: PROPS_PULL_CONTROL_PHYSICAL_GROWTH_BOUND_BYTES, settle: async () => undefined }),
+            fetchPlayerProps: (async () => ({
+              rows,
+              pages: [{ httpStatus: 200, payload: { data: rows, meta: { next_cursor: null } } }],
+              observation: { requestStartedAt: new Date(slot.observedAt), responseReceivedAt: new Date(slot.observedAt), attempts: [{}] },
+            })) as typeof fetchPlayerPropsForGame,
+          },
+        });
+        expect(outcome.kind).toBe('success');
+        required.push(runId);
+      }
+      await completePool.query(`UPDATE analytics.games SET status = 'Final' WHERE game_id = '930002'`);
+      const runs = await completePool.query<{ pull_run_id: string; archive_key: string }>(
+        `SELECT pull_run_id::text, archive_key FROM raw.player_prop_game_runs WHERE game_id = '930002' ORDER BY pull_run_id`
+      );
+      expect(runs.rows.map((row) => row.pull_run_id)).toEqual(required.map(String));
+      const pulls: ArchivedPull[] = [];
+      for (const run of runs.rows) {
+        const verified = await verifyStoredArchive({ store, key: run.archive_key });
+        expect(verified.ok).toBe(true);
+        if (!verified.ok) continue;
+        pulls.push({
+          pullRunId: run.pull_run_id,
+          coverage: 'archived',
+          archiveKey: run.archive_key,
+          observedAt: verified.envelope.observed_at ?? null,
+          controllerEnqueuedAt: verified.envelope.controller_enqueued_at ?? null,
+          observationClock: verified.envelope.observation_clock ?? null,
+          rows: verified.envelope.rows.map((row) => ({
+            playerId: Number(row.player_id),
+            playerName: row.player_name,
+            teamId: row.team_id == null ? null : Number(row.team_id),
+            sportsbook: row.sportsbook,
+            propType: row.prop_type,
+            marketType: row.market_type,
+            side: row.side,
+            lineValue: row.line_value == null ? null : String(row.line_value),
+            oddsAmerican: row.odds_american,
+            oddsDecimal: row.odds_decimal == null ? null : String(row.odds_decimal),
+            impliedProbability: row.implied_probability == null ? null : String(row.implied_probability),
+            rawJsonPresent: row.raw_json != null,
+          })),
+        });
+      }
+      const historical = s3PropsObjectStore(createStorageItS3Client(config), config.s3Bucket);
+      const finalized = await finalizeHistoricalGame({
+        game: { gameId: '930002', season: '2026', startTime: '2026-12-16T23:00:00.000Z', status: 'Final' },
+        requiredPullIds: required.map(String),
+        pulls,
+        observationStore: historical,
+        researchStore: historical,
+      });
+      expect(finalized.status).toBe('complete');
+      expect(finalized.research?.completeness).toBe('ambiguous');
+      expect(finalized.research?.unresolvedClosing.length).toBeGreaterThan(0);
+      const published = await readPublishedGame(historical, 930002);
+      const movement = movementFor(published.rows, {
+        gameId: 930002,
+        playerId: 1,
+        sportsbook: 'draftkings',
+        propType: 'points',
+        side: 'over',
+        lineValue: 18.5,
+        oddsAmerican: -110,
+        oddsDecimal: 1.91,
+      });
+      expect(movement).not.toBeNull();
+      const quick = quickBuildObservations(published.rows, {
+        pullRunId: String(required[0]),
+        gameId: 930002,
+        sportsbook: 'draftkings',
+        propTypes: ['points'],
+      });
+      expect(quick.length).toBeGreaterThan(0);
+      const research = await readResearchArtifact(historical, '930002');
+      expect(research.artifact.origin).toBe('derived');
+      expect(research.artifact.provenance).toBe('verified_observations');
+      expect(research.artifact.completeness).toBe('ambiguous');
+      const present = await completePool.query<{ snapshots: string | null; closing: string | null; first_seen: string | null }>(
+        `SELECT to_regclass('raw.player_prop_snapshots_v2')::text AS snapshots,
+                to_regclass('research.prop_decision_lines')::text AS closing,
+                to_regclass('research.prop_first_seen_lines')::text AS first_seen`
+      );
+      expect(present.rows[0]).toEqual({ snapshots: null, closing: null, first_seen: null });
+      const pointer = await readCurrentPointer(store, '930002');
+      expect(pointer.ok).toBe(true);
+      expect(betWon('over', '18.5', 30)).toBe(true);
+    } finally {
+      process.env.BDL_RATE_LIMIT_INTERVAL_MS = previous.interval;
+      process.env.BDL_RATE_LIMIT_MAX_REQUESTS = previous.requests;
+      process.env.BDL_RATE_LIMIT_BURST = previous.burst;
+      process.env.BDL_RATE_LIMIT_MAX_RETRIES = previous.retries;
+      await completePool.end();
+    }
+  }, 120_000);
 });
