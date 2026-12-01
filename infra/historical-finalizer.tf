@@ -52,6 +52,9 @@ resource "aws_iam_role_policy" "historical_finalizer_archive" {
               "historical-props/schema=props-publication-owner.v1/game=*/published.json",
             ]
           }
+          NumericLessThanEquals = {
+            "s3:max-keys" = "1"
+          }
         }
       },
       {
@@ -85,6 +88,22 @@ resource "aws_iam_role_policy" "historical_finalizer_archive" {
         Effect   = "Allow"
         Action   = ["s3:PutObject"]
         Resource = "arn:aws:s3:::${var.nba_data_bucket_name}/historical-props/schema=props-research.v1/game=*/published.json"
+        Condition = {
+          Null = {
+            "s3:if-match" = "false"
+          }
+        }
+      },
+      {
+        Sid    = "DenyImmutableIfMatch"
+        Effect = "Deny"
+        Action = ["s3:PutObject"]
+        Resource = [
+          "arn:aws:s3:::${var.nba_data_bucket_name}/historical-props/schema=props-observations.v1/game=*/objects/*",
+          "arn:aws:s3:::${var.nba_data_bucket_name}/historical-props/schema=props-research.v1/game=*/objects/*",
+          "arn:aws:s3:::${var.nba_data_bucket_name}/historical-props/schema=props-source-restoration.v1/*",
+          "arn:aws:s3:::${var.nba_data_bucket_name}/historical-props/schema=props-publication-owner.v1/game=*/published.json",
+        ]
         Condition = {
           Null = {
             "s3:if-match" = "false"
