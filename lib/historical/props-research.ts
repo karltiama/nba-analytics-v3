@@ -43,6 +43,8 @@ export type ResearchLine = {
 };
 
 export type ResearchOrigin = 'derived' | 'preserved';
+export type ResearchProvenance = 'verified_observations' | 'relational_copy';
+export type ResearchSourceCoverage = 'verified' | 'unavailable';
 export type ResearchCompleteness = 'complete' | 'empty' | 'ambiguous';
 
 export type ResearchArtifact = {
@@ -52,8 +54,10 @@ export type ResearchArtifact = {
   season: string;
   gameStartTime: string;
   gameStatus: string;
-  sourceObjectSha256: string;
-  sourceObservationChecksum: string;
+  sourceObjectSha256: string | null;
+  sourceObservationChecksum: string | null;
+  provenance: ResearchProvenance;
+  sourceCoverage: ResearchSourceCoverage;
   closingCount: number;
   firstSeenCount: number;
   closingChecksum: string;
@@ -217,6 +221,8 @@ export function materializeResearch(input: {
     gameStatus: input.game.status,
     sourceObjectSha256: input.sourceObjectSha256,
     sourceObservationChecksum: input.sourceObservationChecksum,
+    provenance: 'verified_observations',
+    sourceCoverage: 'verified',
     closingCount: closing.length,
     firstSeenCount: firstSeen.length,
     closingChecksum: researchChecksum(closing),
@@ -232,13 +238,15 @@ export function materializeResearch(input: {
   return { status: 'ready', artifact };
 }
 
-/** Copies rows that were already materialized. It does not run the closing sort again. */
+/**
+ * Copies rows that were already materialized. It does not run the closing sort again.
+ * The copy does not invent an observation checksum. Source coverage stays unavailable
+ * until a real observation archive is verified by a separate step.
+ */
 export function preserveResearchRows(input: {
   game: ResearchGame;
   closing: ResearchLine[];
   firstSeen: ResearchLine[];
-  sourceObjectSha256: string;
-  sourceObservationChecksum: string;
 }): ResearchArtifact {
   return {
     schema: PROPS_RESEARCH_SCHEMA,
@@ -247,8 +255,10 @@ export function preserveResearchRows(input: {
     season: input.game.season,
     gameStartTime: new Date(input.game.startTime).toISOString(),
     gameStatus: input.game.status,
-    sourceObjectSha256: input.sourceObjectSha256,
-    sourceObservationChecksum: input.sourceObservationChecksum,
+    sourceObjectSha256: null,
+    sourceObservationChecksum: null,
+    provenance: 'relational_copy',
+    sourceCoverage: 'unavailable',
     closingCount: input.closing.length,
     firstSeenCount: input.firstSeen.length,
     closingChecksum: researchChecksum(input.closing),

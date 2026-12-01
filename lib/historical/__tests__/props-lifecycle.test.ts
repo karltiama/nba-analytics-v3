@@ -9,7 +9,7 @@ import {
   observationsFromPulls,
   type ArchivedPull,
 } from '@/lib/historical/props-lifecycle';
-import { publishResearchArtifact } from '@/lib/historical/props-research-archive';
+import { publishResearchArtifact, readResearchArtifact } from '@/lib/historical/props-research-archive';
 
 const GAME: ResearchGame = { gameId: '930001', season: '2026', startTime: '2026-12-15T23:00:00.000Z', status: 'Final' };
 
@@ -125,11 +125,14 @@ describe('props lifecycle coverage', () => {
       game: GAME,
       closing: first.research!.closing,
       firstSeen: first.research!.firstSeen,
-      sourceObjectSha256: 'a'.repeat(64),
-      sourceObservationChecksum: 'b'.repeat(64),
     });
+    expect(preserved.sourceObjectSha256).toBeNull();
+    expect(preserved.sourceCoverage).toBe('unavailable');
     const store = new MemoryPropsObjectStore();
     await publishResearchArtifact(store, preserved);
+    const copied = await readResearchArtifact(store, GAME.gameId);
+    expect(copied.artifact.provenance).toBe('relational_copy');
+    expect(copied.artifact.sourceCoverage).toBe('unavailable');
     await expect(publishResearchArtifact(store, { ...first.research!, sourceObjectSha256: 'c'.repeat(64) })).rejects.toMatchObject({ code: 'conflict' });
   });
 });

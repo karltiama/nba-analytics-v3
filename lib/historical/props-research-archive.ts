@@ -36,8 +36,10 @@ export type ResearchPointer = {
   gameId: string;
   objectKey: string;
   objectSha256: string;
-  sourceObjectSha256: string;
-  sourceObservationChecksum: string;
+  sourceObjectSha256: string | null;
+  sourceObservationChecksum: string | null;
+  provenance?: ResearchArtifact['provenance'];
+  sourceCoverage?: ResearchArtifact['sourceCoverage'];
   closingCount: number;
   firstSeenCount: number;
   closingChecksum: string;
@@ -81,7 +83,12 @@ async function decodeResearch(body: Buffer, expectedSha256: string): Promise<Res
     throw new PropsArchiveError('corrupt', 'research object is not json');
   }
   if (artifact.schema !== PROPS_RESEARCH_SCHEMA) throw new PropsArchiveError('unsupported_schema', 'research schema is unsupported');
-  if (!artifact.sourceObjectSha256 || !artifact.sourceObservationChecksum) {
+  const provenance = artifact.provenance ?? 'verified_observations';
+  if (provenance === 'relational_copy') {
+    if (artifact.sourceObjectSha256 || artifact.sourceObservationChecksum) {
+      throw new PropsArchiveError('incomplete', 'a relational copy must not invent observation provenance');
+    }
+  } else if (!artifact.sourceObjectSha256 || !artifact.sourceObservationChecksum) {
     throw new PropsArchiveError('incomplete', 'research artifact is missing its source observation evidence');
   }
   if (researchChecksum(artifact.closing) !== artifact.closingChecksum || researchChecksum(artifact.firstSeen) !== artifact.firstSeenChecksum) {
@@ -112,6 +119,8 @@ export async function publishResearchArtifact(
     objectSha256: encoded.sha256,
     sourceObjectSha256: artifact.sourceObjectSha256,
     sourceObservationChecksum: artifact.sourceObservationChecksum,
+    provenance: artifact.provenance,
+    sourceCoverage: artifact.sourceCoverage,
     closingCount: artifact.closingCount,
     firstSeenCount: artifact.firstSeenCount,
     closingChecksum: artifact.closingChecksum,
@@ -141,7 +150,10 @@ export async function publishResearchArtifact(
   if (previous.origin === 'preserved' && artifact.origin === 'derived') {
     throw new PropsArchiveError('conflict', 'a preserved research artifact cannot be replaced by a recomputation');
   }
-  if (previous.sourceObjectSha256 === artifact.sourceObjectSha256) {
+  if (previous.origin === 'preserved' && artifact.origin === 'preserved') {
+    throw new PropsArchiveError('conflict', 'a preserved research artifact is not replaced');
+  }
+  if (previous.sourceObjectSha256 && previous.sourceObjectSha256 === artifact.sourceObjectSha256) {
     throw new PropsArchiveError('conflict', 'the same observation archive produced two research artifacts');
   }
   requests += 1;
@@ -162,7 +174,13 @@ export async function readResearchArtifact(
   const pointer = JSON.parse(pointerObject.body.toString('utf8')) as ResearchPointer;
   if (pointer.schema !== PROPS_RESEARCH_SCHEMA) throw new PropsArchiveError('unsupported_schema', 'research pointer schema is unsupported');
   if (pointer.gameId !== gameId) throw new PropsArchiveError('corrupt', 'research pointer names another game');
-  if (!pointer.sourceObjectSha256) throw new PropsArchiveError('incomplete', 'research pointer is missing source observation evidence');
+  const provenance = pointer.provenance ?? (pointer.origin === 'preserved' ? 'relational_copy' : 'verified_observations');
+  if (provenance === 'relational_copy' && (pointer.sourceObjectSha256 || pointer.sourceObservationChecksum)) {
+    throw new PropsArchiveError('incomplete', 'a relational copy must not invent observation provenance');
+  }
+  if (provenance !== 'relational_copy' && !pointer.sourceObjectSha256) {
+    throw new PropsArchiveError('incomplete', 'research pointer is missing source observation evidence');
+  }
   requests += 1;
   const object = await store.get(pointer.objectKey, PROPS_ARCHIVE_MAX_COMPRESSED_BYTES);
   if (!object) throw new PropsArchiveError('incomplete', 'the published research object is missing');
@@ -174,12 +192,14 @@ export async function readResearchArtifact(
   if (artifact.sourceObjectSha256 !== pointer.sourceObjectSha256 || artifact.sourceObservationChecksum !== pointer.sourceObservationChecksum) {
     throw new PropsArchiveError('corrupt', 'research artifact is not bound to the published source');
   }
-  requests += 1;
-  const source = await store.get(propsObjectKey(Number(gameId), pointer.sourceObjectSha256), PROPS_ARCHIVE_MAX_COMPRESSED_BYTES);
-  if (!source) throw new PropsArchiveError('incomplete', 'the source observation archive is missing');
-  bytes += source.body.length;
-  if (sha256Buffer(source.body) !== pointer.sourceObjectSha256) {
-    throw new PropsArchiveError('corrupt', 'the source observation archive does not match the research pointer');
+  if (provenance !== 'relational_copy') {
+    requests += 1;
+    const source = await store.get(propsObjectKey(Number(gameId), pointer.sourceObjectSha256 ?? ''), PROPS_ARCHIVE_MAX_COMPRESSED_BYTES);
+    if (!source) throw new PropsArchiveError('incomplete', 'the source observation archive is missing');
+    bytes += source.body.length;
+    if (sha256Buffer(source.body) !== pointer.sourceObjectSha256) {
+      throw new PropsArchiveError('corrupt', 'the source observation archive does not match the research pointer');
+    }
   }
   return { artifact, requests, bytes };
 }
