@@ -202,15 +202,15 @@ async function runCanary(command: ReturnType<typeof parseArchiveArgs>): Promise<
       const pointerKey = restorationPointerKey(CANARY_GAME_ID);
       const pointerBody = Buffer.from(`${JSON.stringify(pointer)}\n`, 'utf8');
       if (pointerBody.length > CANARY_MAX_POINTER_BYTES) throw new Error('canary pointer exceeds the cap');
-      const current = await store.get(pointerKey, CANARY_MAX_POINTER_BYTES);
-      if (!current) {
-        const written = await store.putPointer(pointerKey, pointerBody, { ifNoneMatch: '*' });
-        if (written === 'conflict') throw new Error('canary pointer conflict was not overwritten');
-        summary.pointerStatus = 'created';
-      } else if (sha256Buffer(current.body) !== sha256Buffer(pointerBody)) {
-        throw new Error('a preserved restoration artifact is not replaced');
-      } else {
+      const written = await store.putPointer(pointerKey, pointerBody, { ifNoneMatch: '*' });
+      if (written === 'conflict') {
+        const current = await store.get(pointerKey, CANARY_MAX_POINTER_BYTES);
+        if (!current || sha256Buffer(current.body) !== sha256Buffer(pointerBody)) {
+          throw new Error('a preserved restoration artifact is not replaced');
+        }
         summary.pointerStatus = 'idempotent';
+      } else {
+        summary.pointerStatus = 'created';
       }
       summary.writes = summary.pointerStatus === 'created';
       summary.objectKey = objectKey;
