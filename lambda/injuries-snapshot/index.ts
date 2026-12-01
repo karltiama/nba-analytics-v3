@@ -548,7 +548,7 @@ async function transformInTransaction(
 // LAMBDA HANDLER
 // ============================================
 
-export const handler = async (_event?: unknown, context?: { getRemainingTimeInMillis?: () => number }) => {
+export const handler = async (_event?: unknown, context?: { awsRequestId?: string; getRemainingTimeInMillis?: () => number }) => {
   const remainingMs = context?.getRemainingTimeInMillis?.();
   runDeadlineMs = remainingMs != null ? Date.now() + remainingMs - DEADLINE_MARGIN_MS : undefined;
   try {
@@ -569,6 +569,19 @@ export const handler = async (_event?: unknown, context?: { getRemainingTimeInMi
           cronDryRun: CRON_DRY_RUN,
           timestamp: new Date().toISOString(),
         }),
+      };
+    }
+
+    const { admitInjuryInvocation } = await import('@/lib/injuries/admission');
+    const admission = await admitInjuryInvocation({
+      env: process.env,
+      invocationId: context?.awsRequestId ?? '',
+      now: new Date().toISOString(),
+    });
+    if (!admission.allowed) {
+      return {
+        statusCode: 503,
+        body: JSON.stringify({ success: false, skipped: true, reason: admission.reason, boundBytes: admission.boundBytes }),
       };
     }
 

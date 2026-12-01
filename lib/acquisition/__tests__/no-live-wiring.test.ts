@@ -36,6 +36,11 @@ const ALLOWED_IMPORTERS = new Set([
   'lib/scoreboard/lambda.ts',
   'scripts/storage-it-prepare.ts',
   'scripts/storage-bench.ts',
+  // Local publication tools use the isolated client. They do not call the retention executor.
+  'lib/historical/props-archive-operator.ts',
+  'scripts/ops/historical-props-archive.ts',
+  'scripts/ops/historical-props-offline-batch.ts',
+  'scripts/ops/historical-props-publish.ts',
 ]);
 const PRODUCTION_IMPORTERS = [
   'lib/games/status-sync-acquisition.ts',
@@ -57,8 +62,11 @@ describe('acquisition primitive wiring is limited to game-status-sync and the sc
   });
 
   it('does not import the retention executor from production entry points', () => {
-    for (const file of PRODUCTION_IMPORTERS) {
+    for (const file of [...PRODUCTION_IMPORTERS, ...ALLOWED_IMPORTERS]) {
+      if (file === 'scripts/storage-bench.ts') continue;
       expect(readFileSync(path.join(ROOT, file), 'utf8')).not.toContain('retention-executor');
+    }
+    for (const file of PRODUCTION_IMPORTERS) {
       expect(readFileSync(path.join(ROOT, file), 'utf8')).not.toContain('storage-bench');
     }
   });

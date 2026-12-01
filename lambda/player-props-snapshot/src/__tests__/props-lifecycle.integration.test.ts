@@ -10,6 +10,9 @@ import { readResearchArtifact } from '../../../../lib/historical/props-research-
 import { betWon, type ResearchGame } from '../../../../lib/historical/props-research';
 import { movementFor, quickBuildObservations } from '../../../../lib/historical/props-observation';
 import { finalizeHistoricalGame, observationsFromPulls, type ArchivedPull } from '../../../../lib/historical/props-lifecycle';
+import { serveFinalizedHistorical } from '../../../../lib/historical/props-finalized-serving';
+import { runPropsControlRetention } from '../../../../lib/historical/props-control-retention';
+import { executeHistoricalFinalizer } from '../historical-finalizer';
 import { runS3CurrentPublication } from '../s3-worker-publication';
 import { verifyStoredArchive } from '../player-prop-snapshot-archive';
 import { createGameRun, createPullRun } from '../bulk-writers';
@@ -722,6 +725,50 @@ service('integrated props lifecycle on isolated storage', () => {
       const pointer = await readCurrentPointer(store, '930002');
       expect(pointer.ok).toBe(true);
       expect(betWon('over', '18.5', 30)).toBe(true);
+      const db = createStorageItPgClient(config);
+      await db.connect();
+      try {
+        const discovered = await executeHistoricalFinalizer({
+          query: db,
+          archiveStore: { async get() { throw new Error('archived pulls are not reread after publication'); }, async putIfAbsent() { throw new Error('finalizer cannot write pull archives'); } },
+          observationStore: historical,
+          researchStore: historical,
+          maxGames: 5,
+        });
+        expect(discovered.results.find((row) => row.gameId === '930002')?.status).toBe('already_finalized');
+        const served = await serveFinalizedHistorical({ dateEt: '2026-12-16', gameId: '930002', marketType: 'all', side: 'all', limit: 10, offset: 0, store: historical });
+        expect(served.selectedGame?.found).toBe(true);
+        expect(served.unavailableGames).toBeUndefined();
+        expect(served.sourceTable).toBe('s3.props_research');
+        const before = await db.query<{ bytes: string }>(`SELECT pg_total_relation_size('raw.player_prop_game_runs')::text AS bytes`);
+        await db.query(`UPDATE raw.player_prop_game_runs SET completed_at = now() - interval '40 days' WHERE game_id = '930002'`);
+        const planned = await runPropsControlRetention({
+          env: { PROPS_CONTROL_RETENTION: 'plan' } as unknown as NodeJS.ProcessEnv,
+          query: (sql, params) => db.query(sql, params ? [...params] : undefined),
+          finalizedGameIds: new Set(['930002']),
+        });
+        expect(planned.expired).toBe(0);
+        expect(planned.eligible).toBeGreaterThan(0);
+        const expired = await runPropsControlRetention({
+          env: { PROPS_CONTROL_RETENTION: 'execute', PROPS_CONTROL_RETENTION_EXECUTE: 'authorized' } as unknown as NodeJS.ProcessEnv,
+          query: (sql, params) => db.query(sql, params ? [...params] : undefined),
+          finalizedGameIds: new Set(['930002']),
+          archiveMetadata: async () => undefined,
+        });
+        expect(expired.expired).toBeGreaterThan(0);
+        const after = await db.query<{ bytes: string }>(`SELECT pg_total_relation_size('raw.player_prop_game_runs')::text AS bytes`);
+        const stillThere = await readResearchArtifact(historical, '930002');
+        expect(stillThere.artifact.gameId).toBe('930002');
+        console.log(JSON.stringify({
+          finalizer: discovered.results.filter((row) => row.gameId === '930002'),
+          controlEligible: planned.eligible,
+          controlExpired: expired.expired,
+          gameRunBytesBefore: before.rows[0]?.bytes,
+          gameRunBytesAfter: after.rows[0]?.bytes,
+        }));
+      } finally {
+        await db.end();
+      }
     } finally {
       process.env.BDL_RATE_LIMIT_INTERVAL_MS = previous.interval;
       process.env.BDL_RATE_LIMIT_MAX_REQUESTS = previous.requests;
