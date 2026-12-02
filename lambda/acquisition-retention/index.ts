@@ -42,7 +42,10 @@ function configFromUrl(url: URL, password: string): StorageItConfig {
   };
 }
 
-export async function handler(env: NodeJS.ProcessEnv = process.env): Promise<Record<string, unknown>> {
+export async function handler(_event?: unknown, _context?: unknown): Promise<Record<string, unknown>> {
+  // Lambda passes the invocation event as the first argument. The schedule
+  // payload is empty. Authorization comes only from the function environment.
+  const env = process.env;
   if (retentionRunnerMode(env) !== 'plan') return { status: 'disabled', deleted: 0, blocked: 0, batches: 0 };
   const connectionString = (env.ACQUISITION_RETENTION_DATABASE_URL ?? '').trim();
   if (!connectionString.includes(APPROVED_RETENTION_HOST) || !connectionString.includes(APPROVED_RETENTION_PROJECT)) {
