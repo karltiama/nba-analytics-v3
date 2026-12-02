@@ -8,15 +8,16 @@ locals {
   }
 
   # Per-family activation. Global live alone cannot ENABLED-thaw any family.
-  # The lock still forces every schedule and queue mapping DISABLED.
-  # The allowlist is the only source that can mark a schedule ENABLED, and
-  # only the three named essential collectors are on it. A family flag in
-  # tfvars cannot add a name. Queue mappings stay on the lock.
+  # The lock still forces every schedule and queue mapping DISABLED unless the
+  # name is on the allowlist. player_props is allowlisted for the five existing
+  # collection schedules, and its queue mapping follows that same name.
+  # A family flag in tfvars cannot add a name.
   ingestion_schedule_lock = true
   essential_ingestion_schedule_allowlist = toset([
     "nightly",
     "scoreboard",
     "game_status_sync",
+    "player_props",
   ])
   family_schedule_enabled = {
     nightly          = var.live_ingestion_enabled && var.nightly_execution_enabled
@@ -462,7 +463,7 @@ resource "aws_lambda_event_source_mapping" "player_props_worker_queue" {
   function_name                      = aws_lambda_function.player_props_worker.arn
   batch_size                         = 1
   maximum_batching_window_in_seconds = 0
-  enabled                            = local.ingestion_schedule_lock ? false : local.family_schedule_enabled.player_props
+  enabled                            = contains(local.essential_ingestion_schedule_allowlist, "player_props") ? true : (local.ingestion_schedule_lock ? false : local.family_schedule_enabled.player_props)
 
   # Queue-native shaping: Lambda stops polling at this many in-flight workers instead of
   # starting one worker per game that then blocks on the shared BDL permit.
@@ -565,6 +566,9 @@ resource "aws_scheduler_schedule" "player_props_near_tip" {
     arn      = aws_lambda_function.player_props_controller.arn
     role_arn = aws_iam_role.scheduler_player_props_invoke.arn
     input    = jsonencode({ universe = "near_tip" })
+    retry_policy {
+      maximum_retry_attempts = 0
+    }
   }
 }
 
@@ -591,6 +595,9 @@ resource "aws_scheduler_schedule" "player_props_closing" {
     arn      = aws_lambda_function.player_props_controller.arn
     role_arn = aws_iam_role.scheduler_player_props_invoke.arn
     input    = jsonencode({ universe = "closing" })
+    retry_policy {
+      maximum_retry_attempts = 0
+    }
   }
 }
 
