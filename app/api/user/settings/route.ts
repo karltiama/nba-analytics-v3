@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { queryOne } from '@/lib/db';
+import { withVerifiedDatabaseUser } from '@/lib/db/session-context';
 import { resolveSupabaseAuth } from '@/lib/auth/supabase-user';
 import {
   REGION_BOOKS_UPSERT_SET,
@@ -78,15 +79,17 @@ export async function GET(request: NextRequest) {
   const { auth, withAuthCookies } = ar;
 
   try {
-    await ensureSettings(auth.userId);
-    const row = await queryOne<SettingsRow>(
+    const row = await withVerifiedDatabaseUser(auth, async () => {
+      await ensureSettings(auth.userId);
+      return queryOne<SettingsRow>(
       `SELECT user_id, preferred_sportsbook, odds_format, paper_display_mode, primary_goal, experience_level,
               bankroll, risk_tolerance, min_edge_percent, favorite_teams, notification_enabled,
               betting_country, betting_region, sportsbooks, created_at, updated_at
        FROM public.user_settings
        WHERE user_id = $1::uuid`,
       [auth.userId]
-    );
+      );
+    });
 
     if (!row) {
       return withAuthCookies(NextResponse.json({ error: 'Failed to load settings' }, { status: 500 }));
@@ -111,8 +114,6 @@ export async function PUT(request: NextRequest) {
   const { auth, withAuthCookies } = ar;
 
   try {
-    await ensureSettings(auth.userId);
-
     const body = await request.json();
     const parsed = settingsSchema.safeParse(body);
     if (!parsed.success) {
@@ -127,7 +128,9 @@ export async function PUT(request: NextRequest) {
       return withAuthCookies(NextResponse.json({ error: regionBooks.error }, { status: 400 }));
     }
     const rb = regionBooks.values;
-    const row = await queryOne<SettingsRow>(
+    const row = await withVerifiedDatabaseUser(auth, async () => {
+      await ensureSettings(auth.userId);
+      return queryOne<SettingsRow>(
       `INSERT INTO public.user_settings (
          user_id, preferred_sportsbook, odds_format, paper_display_mode, primary_goal, experience_level,
          bankroll, risk_tolerance, min_edge_percent, favorite_teams, notification_enabled,
@@ -167,7 +170,8 @@ export async function PUT(request: NextRequest) {
         rb.bettingRegion,
         rb.sportsbooks,
       ]
-    );
+      );
+    });
 
     if (!row) {
       return withAuthCookies(NextResponse.json({ error: 'Failed to save settings' }, { status: 500 }));

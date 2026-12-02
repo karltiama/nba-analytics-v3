@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { requireBettingAuth } from '@/lib/auth/require-betting-auth';
 import { runPaperSettlement } from '@/lib/betting/paper-settle-runner';
+import { withVerifiedDatabaseUser } from '@/lib/db/session-context';
 import { historicalPropsSource } from '@/lib/props/s3-closing/source';
 import { selectHistoricalPopulation } from '@/lib/historical/props-historical-selection';
 import { readResearchArtifact } from '@/lib/historical/props-research-archive';
@@ -18,26 +19,28 @@ export async function POST(request: NextRequest) {
   try {
     const source = historicalPropsSource();
     const restoration = source === 'restoration' || source === 's3_historical' ? configuredRestorationStore() : null;
-    const out = await runPaperSettlement({
-      userId: gate.auth.userId,
-      ...(restoration
-        ? {
-            confirmPreservedLine: async (bet) => {
-              if (source === 's3_historical') {
-                const population = await selectHistoricalPopulation(restoration, bet.gameId);
-                if (population === 'finalized') {
-                  const research = await readResearchArtifact(restoration, bet.gameId);
-                  return researchClosingVerdict(research.artifact.closing, bet);
+    const out = await withVerifiedDatabaseUser(gate.auth, () =>
+      runPaperSettlement({
+        userId: gate.auth.userId,
+        ...(restoration
+          ? {
+              confirmPreservedLine: async (bet) => {
+                if (source === 's3_historical') {
+                  const population = await selectHistoricalPopulation(restoration, bet.gameId);
+                  if (population === 'finalized') {
+                    const research = await readResearchArtifact(restoration, bet.gameId);
+                    return researchClosingVerdict(research.artifact.closing, bet);
+                  }
+                  if (population !== 'restoration') return population === 'missing' ? 'missing' as const : 'ambiguous' as const;
                 }
-                if (population !== 'restoration') return population === 'missing' ? 'missing' as const : 'ambiguous' as const;
-              }
-              const loaded = await loadRestorationGame(restoration, bet.gameId);
-              if (!loaded) return 'missing' as const;
-              return preservedClosingVerdict(loaded.artifact, bet);
-            },
-          }
-        : {}),
-    });
+                const loaded = await loadRestorationGame(restoration, bet.gameId);
+                if (!loaded) return 'missing' as const;
+                return preservedClosingVerdict(loaded.artifact, bet);
+              },
+            }
+          : {}),
+      })
+    );
     return gate.withAuthCookies(
       NextResponse.json({
         ok: true,

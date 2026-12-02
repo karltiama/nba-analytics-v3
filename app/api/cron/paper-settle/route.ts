@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { authorizeCronRequest } from '@/lib/auth/cron-auth';
 import { runPaperSettlement } from '@/lib/betting/paper-settle-runner';
+import { databaseCredentialMode } from '@/lib/db/credential-mode';
+import { withSettlementDatabase } from '@/lib/db/settlement-db';
 import { runFeedSettlement } from '@/lib/feed/feed-store';
 import { selectHistoricalPopulation } from '@/lib/historical/props-historical-selection';
 import { readResearchArtifact } from '@/lib/historical/props-research-archive';
@@ -47,25 +49,28 @@ export async function GET(request: NextRequest) {
   try {
     const source = historicalPropsSource();
     const restoration = source === 'restoration' || source === 's3_historical' ? configuredRestorationStore() : null;
-    const out = await runPaperSettlement({
-      ...(restoration
-        ? {
-            confirmPreservedLine: async (bet) => {
-              if (source === 's3_historical') {
-                const population = await selectHistoricalPopulation(restoration, bet.gameId);
-                if (population === 'finalized') {
-                  const research = await readResearchArtifact(restoration, bet.gameId);
-                  return researchClosingVerdict(research.artifact.closing, bet);
+    const settle = () =>
+      runPaperSettlement({
+        ...(restoration
+          ? {
+              confirmPreservedLine: async (bet) => {
+                if (source === 's3_historical') {
+                  const population = await selectHistoricalPopulation(restoration, bet.gameId);
+                  if (population === 'finalized') {
+                    const research = await readResearchArtifact(restoration, bet.gameId);
+                    return researchClosingVerdict(research.artifact.closing, bet);
+                  }
+                  if (population !== 'restoration') return population === 'missing' ? 'missing' as const : 'ambiguous' as const;
                 }
-                if (population !== 'restoration') return population === 'missing' ? 'missing' as const : 'ambiguous' as const;
-              }
-              const loaded = await loadRestorationGame(restoration, bet.gameId);
-              if (!loaded) return 'missing' as const;
-              return preservedClosingVerdict(loaded.artifact, bet);
-            },
-          }
-        : {}),
-    });
+                const loaded = await loadRestorationGame(restoration, bet.gameId);
+                if (!loaded) return 'missing' as const;
+                return preservedClosingVerdict(loaded.artifact, bet);
+              },
+            }
+          : {}),
+      });
+    const out =
+      databaseCredentialMode() === 'restricted' ? await withSettlementDatabase(settle) : await settle();
     let feed: Awaited<ReturnType<typeof runFeedSettlement>> | { error: string };
     try {
       feed = await runFeedSettlement();
