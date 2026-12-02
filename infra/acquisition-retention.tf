@@ -16,6 +16,7 @@ locals {
     "arn:aws:s3:::${var.nba_data_bucket_name}/${local.acquisition_retention_raw_prefix}/source=balldontlie/league=nba/season=2026/entity=acq_games/*",
     "arn:aws:s3:::${var.nba_data_bucket_name}/${local.acquisition_retention_raw_prefix}/source=balldontlie/league=nba/season=2026/entity=acq_scoreboard_games/*",
     "arn:aws:s3:::${var.nba_data_bucket_name}/${local.acquisition_retention_raw_prefix}/source=balldontlie/league=nba/season=2026/entity=acq_box_scores_live/*",
+    "arn:aws:s3:::${var.nba_data_bucket_name}/${local.acquisition_retention_raw_prefix}/source=balldontlie/league=nba/season=2026/entity=acq_scoreboard_odds/*",
   ]
   acquisition_retention_cold = "arn:aws:s3:::${var.nba_data_bucket_name}/ops-ledger/version=acq-ledger-cold.v1/*"
 }

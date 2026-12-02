@@ -73,6 +73,8 @@ export type RetentionRunReport = {
   cursor: RetentionCursor | null;
   wrapped: boolean;
   stopReason: 'execution_deadline' | 's3_budget' | 'integrity' | null;
+  scanQueries: number;
+  scanQueryMs: number;
 };
 
 const RETENTION_ID_SELECT_SQL = `
@@ -104,9 +106,20 @@ function requireOptIn(config: StorageItConfig) {
   }
 }
 
-async function expire(client: SqlClient, manifest: RetentionManifest): Promise<string[]> {
+export async function commitFencedRetentionDeletion(
+  client: SqlClient,
+  manifest: RetentionManifest,
+  leaseToken: string | null,
+  requireLease: boolean,
+): Promise<string[]> {
+  if (requireLease && !leaseToken) {
+    throw new RetentionExecutionError('production deletion requires the current lease');
+  }
   await client.query('BEGIN');
   try {
+    if (leaseToken) {
+      await client.query('SELECT raw.assert_acquisition_retention_lease($1::text)', [leaseToken]);
+    }
     const result = await client.query('SELECT raw.expire_acquisition_requests($1::jsonb) AS result', [JSON.stringify(manifest)]);
     const payload = result.rows[0]?.result as { deleted?: string[]; count?: number } | undefined;
     const deleted = payload?.deleted ?? [];
@@ -135,6 +148,7 @@ export async function runIsolatedAcquisitionRetention(input: {
   beforeColdReplay?: (deletedIds: readonly string[]) => Promise<void>;
   cursor?: RetentionCursor | null;
   deadlineAt?: number;
+  leaseToken?: string | null;
 }): Promise<RetentionRunReport> {
   if (input.target === 'production') assertProductionRetentionExecute(input.config, input.env ?? process.env);
   else requireOptIn(input.config);
@@ -156,6 +170,8 @@ export async function runIsolatedAcquisitionRetention(input: {
     cursor: input.cursor ?? null,
     wrapped: false,
     stopReason: null,
+    scanQueries: 0,
+    scanQueryMs: 0,
   };
   const cutoff = now.getTime() - ACQUISITION_RETENTION_DAYS * 24 * 60 * 60 * 1000;
   let cursorAt: string | null = input.cursor?.startedAt ?? null;
@@ -202,6 +218,8 @@ export async function runIsolatedAcquisitionRetention(input: {
   const publishCursor = () => {
     report.cursor = wrapped || !cursorAt || !cursorId ? null : { startedAt: cursorAt, requestId: cursorId };
     report.wrapped = wrapped;
+    report.scanQueries = scanQueries;
+    report.scanQueryMs = scanQueryMs;
   };
 
   for (let batch = 0; batch < maxBatches; batch += 1) {
@@ -399,7 +417,12 @@ export async function runIsolatedAcquisitionRetention(input: {
     }
     if (items.length === 0) break;
     const manifest = buildRetentionManifest(items, now);
-    const deleted = await expire(input.retention, manifest);
+    const deleted = await commitFencedRetentionDeletion(
+      input.retention,
+      manifest,
+      input.leaseToken ?? null,
+      input.target === 'production',
+    );
     report.batches += 1;
     report.deletedIds.push(...deleted);
     if (input.beforeColdReplay) await input.beforeColdReplay(deleted);

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { runAcquisitionRetentionEntry } from '@/lib/acquisition/retention-entry';
-import { runIsolatedAcquisitionRetention } from '@/lib/acquisition/retention-executor';
+import { commitFencedRetentionDeletion, runIsolatedAcquisitionRetention } from '@/lib/acquisition/retention-executor';
+import type { RetentionManifest } from '@/lib/acquisition/retention-manifest';
 import {
   MemoryRetentionCursorStore,
   withExecutionDeadline,
@@ -100,5 +101,52 @@ describe('retention scan progress', () => {
     expect(report.deletedIds).toEqual([]);
     expect(report.stopReason).toBe('execution_deadline');
     expect(report.stopped).toBe(false);
+  });
+
+  it('refuses a stale lease at the deletion boundary and keeps the cursor', async () => {
+    const manifest = { items: [{ request_id: 'row-1' }] } as RetentionManifest;
+    const calls: string[] = [];
+    const client = {
+      async query(sql: string, params?: readonly unknown[]) {
+        calls.push(sql);
+        if (sql === 'BEGIN' || sql === 'ROLLBACK' || sql === 'COMMIT') return { rows: [] };
+        if (sql.includes('assert_acquisition_retention_lease')) {
+          if (params?.[0] !== 'live-token') throw new Error('retention cursor lease does not match');
+          return { rows: [] };
+        }
+        if (sql.includes('expire_acquisition_requests')) {
+          return { rows: [{ result: { deleted: ['row-1'], count: 1 } }] };
+        }
+        throw new Error(sql);
+      },
+    };
+    await expect(commitFencedRetentionDeletion(client, manifest, 'stale-token', true)).rejects.toThrow('retention cursor lease does not match');
+    expect(calls).toEqual([
+      'BEGIN',
+      'SELECT raw.assert_acquisition_retention_lease($1::text)',
+      'ROLLBACK',
+    ]);
+
+    calls.length = 0;
+    await expect(commitFencedRetentionDeletion(client, manifest, null, true)).rejects.toThrow('production deletion requires the current lease');
+    expect(calls).toEqual([]);
+
+    const deleted = await commitFencedRetentionDeletion(client, manifest, 'live-token', true);
+    expect(deleted).toEqual(['row-1']);
+    expect(calls).toContain('SELECT raw.expire_acquisition_requests($1::jsonb) AS result');
+    expect(calls.at(-1)).toBe('COMMIT');
+
+    const now = new Date('2026-12-01T00:00:00.000Z');
+    const store = new MemoryRetentionCursorStore();
+    const first = await store.claim(now, 'runner-a');
+    await store.commit(first!.token, { startedAt: '1971-01-01T00:00:00.000000Z', requestId: 'kept' });
+    const later = new Date(now.getTime() + 26_000);
+    const second = await store.claim(later, 'runner-b');
+    expect(second?.token).not.toBe(first?.token);
+    await expect(store.commit(first!.token, null, later)).rejects.toThrow('retention cursor lease does not match');
+    expect(second?.cursor).toEqual({ startedAt: '1971-01-01T00:00:00.000000Z', requestId: 'kept' });
+    await store.release(second!.token);
+    const resumed = await store.claim(later, 'runner-c');
+    expect(resumed?.cursor).toEqual({ startedAt: '1971-01-01T00:00:00.000000Z', requestId: 'kept' });
   });
 });
