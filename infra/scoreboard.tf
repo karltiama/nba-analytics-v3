@@ -86,6 +86,9 @@ locals {
   ]
   scoreboard_schedule_name  = "nba-scoreboard-schedule"
   scoreboard_schedule_group = "default"
+  # The shared lambda_env login is the privileged role. Scoreboard keeps the
+  # restricted ingestion login supplied only by scoreboard_lambda_env.
+  scoreboard_database_url = lookup(var.scoreboard_lambda_env, "SUPABASE_DB_URL", "")
 }
 
 # Same-account Scheduler invocation uses the execution role below. A Lambda resource policy is
@@ -196,7 +199,7 @@ resource "aws_lambda_function" "scoreboard" {
       local.ingestion_freeze_defaults,
       local.bdl_rate_limit_env,
       {
-        SUPABASE_DB_URL     = lookup(var.lambda_env, "SUPABASE_DB_URL", "")
+        SUPABASE_DB_URL     = local.scoreboard_database_url
         BALLDONTLIE_API_KEY = lookup(var.lambda_env, "BALLDONTLIE_API_KEY", lookup(var.lambda_env, "BALDONTLIE_API_KEY", ""))
       },
       var.scoreboard_lambda_env,
@@ -226,6 +229,13 @@ resource "aws_lambda_function" "scoreboard" {
         STORAGE_RESERVATION_TABLE         = aws_dynamodb_table.storage_admission.name
       }
     )
+  }
+
+  lifecycle {
+    precondition {
+      condition     = can(regex("^postgres(ql)?://court_context_ingestion[.:]", local.scoreboard_database_url))
+      error_message = "scoreboard_lambda_env.SUPABASE_DB_URL must use the court_context_ingestion login."
+    }
   }
 }
 

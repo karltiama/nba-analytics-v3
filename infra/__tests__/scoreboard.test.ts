@@ -43,6 +43,10 @@ describe('scoreboard Terraform: created disabled, preseason only', () => {
     const env = src.slice(src.indexOf('resource "aws_lambda_function" "scoreboard"'));
     const lastMerge = env.slice(env.indexOf('# Last-merge wins'));
     expect(env.indexOf('var.scoreboard_lambda_env')).toBeLessThan(env.indexOf('# Last-merge wins'));
+    expect(env).toMatch(/SUPABASE_DB_URL\s*=\s*local\.scoreboard_database_url/);
+    expect(src).toMatch(/scoreboard_database_url\s*=\s*lookup\(var\.scoreboard_lambda_env, "SUPABASE_DB_URL", ""\)/);
+    expect(src).not.toMatch(/SUPABASE_DB_URL\s*=\s*lookup\(var\.lambda_env/);
+    expect(src).toMatch(/precondition[\s\S]*court_context_ingestion/);
     for (const [k, on, off] of [
       ['LIVE_INGESTION_ENABLED', '1', '0'],
       ['DATA_MODE', 'live_api', 'replay'],
