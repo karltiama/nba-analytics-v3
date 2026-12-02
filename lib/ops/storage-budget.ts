@@ -152,6 +152,7 @@ export type StorageOperationKind =
   | 'current_season_ingestion'
   | 'historical_backfill'
   | 'historical_recovery'
+  | 'bounded_statistical_recovery'
   | 'historical_raw_props'
   | 'historical_raw_odds'
   | 'optional_backfill'
@@ -205,6 +206,7 @@ const KIND_TO_CATEGORY = {
   current_season_ingestion: 'current_season_box',
   historical_backfill: 'optional_backfill',
   historical_recovery: 'optional_backfill',
+  bounded_statistical_recovery: 'current_season_box',
   historical_raw_props: 'historical_raw_props',
   historical_raw_odds: 'historical_raw_odds',
   optional_backfill: 'optional_backfill',
@@ -403,7 +405,8 @@ function decideStorageWrite(
  * A requested `current_season_box` label, an approval flag, and a game
  * allowlist do not grant the write. The 36-game repair stays unauthorized.
  * This function has no approval grant. The local one-day entrypoint does
- * not call it.
+ * not call it. The bounded statistical recovery entrypoint does not call
+ * it and cannot pass this kind.
  */
 export function decideHistoricalRecovery(
   request: HistoricalRecoveryRequest,

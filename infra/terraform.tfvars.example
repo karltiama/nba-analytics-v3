@@ -63,6 +63,8 @@ schedule_cron   = "cron(0 8 * * ? *)"
 # There is no Secrets Manager / SSM lookup.
 
 # Required for nightly-bdl-updater. Use real values in terraform.tfvars or TF_VAR_lambda_env.
+# nightly_lambda_env.SUPABASE_DB_URL must be the court_context_ingestion login.
+# The shared lambda_env URL is not the nightly database identity.
 lambda_env = {
   SUPABASE_DB_URL       = "postgresql://postgres.PROJECT:PASSWORD@REGION.pooler.supabase.com:6543/postgres"
   BALLDONTLIE_API_KEY   = "your_balldontlie_api_key"

@@ -183,6 +183,33 @@ export const NIGHTLY_PHYSICAL_GROWTH_BOUND_BYTES = conservativePhysicalBound(
   NIGHTLY_MEASURED_RELATION_COUNT
 );
 
+/**
+ * One bounded statistical recovery. The measured nightly worst covers 900 stat
+ * lines at 40 players per game. A recovery batch reserves its own share of that
+ * measurement, doubled and page-rounded. The 2.3 MB November 13 estimate is not
+ * this bound. WAL is not included. This does not replace the nightly reservation.
+ */
+export const STATISTICAL_RECOVERY_PLAYERS_PER_GAME = 40;
+export const STATISTICAL_RECOVERY_MEASURED_LINE_BUDGET = 900;
+export const STATISTICAL_RECOVERY_RELATION_COUNT = 24;
+
+export function statisticalRecoveryMeasuredWorstBytes(gameCount: number): number {
+  if (!Number.isInteger(gameCount) || gameCount < 1 || gameCount > 14) {
+    throw new Error('recovery game count is outside the 14-game batch limit');
+  }
+  return Math.ceil(
+    (NIGHTLY_MEASURED_WORST_BYTES * gameCount * STATISTICAL_RECOVERY_PLAYERS_PER_GAME) /
+      STATISTICAL_RECOVERY_MEASURED_LINE_BUDGET
+  );
+}
+
+export function statisticalRecoveryPhysicalBound(gameCount: number): number {
+  return conservativePhysicalBound(
+    statisticalRecoveryMeasuredWorstBytes(gameCount),
+    STATISTICAL_RECOVERY_RELATION_COUNT
+  );
+}
+
 export const INJURY_MEASURED_WORST_BYTES = 7_536_640;
 export const INJURY_MEASURED_RELATION_COUNT = 25;
 export const INJURY_PHYSICAL_GROWTH_BOUND_BYTES = conservativePhysicalBound(

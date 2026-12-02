@@ -17,7 +17,9 @@ import {
 import { planRecovery, recoveryAttemptBudget, type RecoveryPlan } from './recovery-plan';
 import { expectedFinalMismatch, selectRecoveryGames, type GameRejection, type ProviderGame } from './recovery-select';
 import { assertCurrentSeasonRawStat } from './raw-stat-season-boundary';
+import { classifySeasonPhase } from '../../lib/games/season-phase';
 import { decideHistoricalRecovery } from '../../lib/ops/storage-budget';
+import { acceptedRecoveryLogin, boundedRecoveryGrantMatches, type RecoveryArchiver } from './bounded-recovery';
 import { etDateOfProviderGame, regularSeasonOpenEt } from './season-eligibility';
 
 export class RecoveryWriteError extends Error {
@@ -85,6 +87,7 @@ export type RecoveryExecution = {
   teamSeasonAvgs: number;
   playerSeasonAvgs: number;
   writesCommitted: boolean;
+  archiveKeys?: string[];
 };
 
 const TEAM_SEASON_SQL = `
@@ -183,6 +186,15 @@ async function writeBoxes(
   openDate: string,
   liveSeasonStartYear: number
 ): Promise<{ stats: number; logs: number; teamRows: number; teamSeason: number; playerSeason: number }> {
+  const login = await client.query('select current_user as login');
+  const currentLogin = login.rows[0]?.login;
+  if (!acceptedRecoveryLogin(currentLogin)) {
+    throw new RecoveryWriteError(
+      'Statistical recovery requires the court_context_ingestion role',
+      'restricted_role'
+    );
+  }
+
   const teamRes = await client.query('select id, abbreviation from raw.teams');
   const byAbbrev = new Map<string, number>();
   for (const row of teamRes.rows) {
@@ -344,6 +356,13 @@ async function writeBoxes(
       box.away.points,
       null,
     ]);
+    const phase = classifySeasonPhase({ requestSeasonType: 'regular', game });
+    await client.query(
+      `update analytics.games
+       set season_phase = $2, season_phase_source = $3, updated_at = now()
+       where game_id = $1`,
+      [gameKey, phase.phase, phase.source]
+    );
 
     for (const line of box.lines) {
       const teamId = mapTeamId(line.teamId, teamIdMap);
@@ -478,6 +497,9 @@ export async function executeRecovery(deps: {
   sleep: (ms: number) => Promise<void>;
   connect: () => Promise<QueryClient>;
   upserts: RecoveryUpserts;
+  /** Present only after admission. A payload field cannot build this. */
+  grant?: unknown;
+  archive?: RecoveryArchiver;
 }): Promise<RecoveryExecution> {
   const plan = planRecovery(deps.event, deps.env);
   const openDate = regularSeasonOpenEt(plan.seasonStartYear);
@@ -561,11 +583,37 @@ export async function executeRecovery(deps: {
 
   // Historical recovery does not inherit the scheduled current-season reservation.
   // An allowlist, a current-season label, and an approval flag do not grant a write.
-  const recoveryDecision = decideHistoricalRecovery(
-    { requestedCategory: 'current_season_box', approved: true, gameIds: plan.gameIds.map(String) },
-    { valid: true, clusterBytes: 0, measuredAt: '2026-01-01T00:00:00.000Z' },
-    '2026-01-01T00:00:00.000Z'
-  );
+  // The bounded grant is a separate object created after admission. It is not a payload field.
+  const granted = boundedRecoveryGrantMatches(deps.grant, plan);
+  if (granted) {
+    if (!deps.archive) {
+      result.recoveryStatus = 'rejected';
+      result.writesCommitted = false;
+      result.rejected = plan.gameIds.map((gameId) => ({ gameId, reason: 'archive_required' }));
+      applyAccounting(result);
+      return result;
+    }
+    const archived = await deps.archive({ plan, games: selection.ready, stats: fetchedStats.lines });
+    if (!archived.archived) {
+      result.recoveryStatus = 'rejected';
+      result.writesCommitted = false;
+      result.rejected = plan.gameIds.map((gameId) => ({
+        gameId,
+        reason: 'archive_failed',
+        detail: archived.reason,
+      }));
+      applyAccounting(result);
+      return result;
+    }
+    result.archiveKeys = [...archived.keys];
+  }
+  const recoveryDecision = granted
+    ? { allowed: true as const }
+    : decideHistoricalRecovery(
+        { requestedCategory: 'current_season_box', approved: true, gameIds: plan.gameIds.map(String) },
+        { valid: true, clusterBytes: 0, measuredAt: '2026-01-01T00:00:00.000Z' },
+        '2026-01-01T00:00:00.000Z'
+      );
   if (!recoveryDecision.allowed) {
     result.recoveryStatus = 'rejected';
     result.writesCommitted = false;
