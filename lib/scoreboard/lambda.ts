@@ -15,8 +15,13 @@ import {
   SCOREBOARD_WORKER,
   type ScoreboardCycleResult,
   type ScoreboardFetchers,
+  type ScoreboardSeasonTypeResult,
 } from './collector';
-import { parseScoreboardTargetSeason, resolveScoreboardCollection } from './flags';
+import { parseScoreboardTargetSeason, resolveScoreboardCollection, resolveScoreboardOddsCollection } from './flags';
+import { etYmd, shiftEtYmd } from '@/lib/games/status-sync-query';
+import { planScoreboardTick, type ScoreboardTickPlan } from './planner';
+import type { ScoreboardSeasonType } from './contract';
+import { SCOREBOARD_MAX_SEASON_TYPES } from '@/lib/ops/storage-growth-bounds';
 import { parseBdlMaxRetries } from '@/lib/balldontlie/live-rate-limit';
 import {
   admitPersistentWrite,
@@ -84,6 +89,56 @@ function failed(reason: string): ScoreboardCycleResult {
   });
 }
 
+/**
+ * Read-only polling eligibility, before any reservation.
+ * Per enabled season type this is two statements: the three-date
+ * display.scoreboard_games window (indexed on et_date, season_type) and one
+ * display.scoreboard_collector_state row. The envelope allows two season types,
+ * so a skipped tick reads at most four small display rows. It does not call
+ * pg_database_size, reserve Dynamo capacity, or write.
+ */
+async function readPollingEligibility(
+  store: ScoreboardStore,
+  seasonTypes: readonly ScoreboardSeasonType[],
+  now: Date
+): Promise<Array<{ seasonType: ScoreboardSeasonType; plan: ScoreboardTickPlan }>> {
+  const today = etYmd(now);
+  const startDate = shiftEtYmd(today, -1);
+  const endDate = shiftEtYmd(today, 1);
+  const plans = [];
+  for (const seasonType of seasonTypes) {
+    const games = await store.loadGames(seasonType, startDate, endDate);
+    const lastGamesRequestAt = await store.loadLastGamesRequestAt(seasonType);
+    plans.push({ seasonType, plan: planScoreboardTick({ now, games, lastGamesRequestAt }) });
+  }
+  return plans;
+}
+
+function notDueResult(
+  plans: Array<{ seasonType: ScoreboardSeasonType; plan: ScoreboardTickPlan }>,
+  refused: ScoreboardCycleResult['refused'],
+  startedMs: number
+): ScoreboardCycleResult {
+  const seasonTypes: ScoreboardSeasonTypeResult[] = plans.map(({ seasonType, plan }) => ({
+    seasonType,
+    plan: plan.reason,
+    gamesFetched: 0,
+    upserted: 0,
+    rejected: [],
+    truncated: false,
+    box: { requested: false, matched: 0, unmatched: 0, ambiguous: 0, unverified: [] },
+  }));
+  return {
+    job: 'scoreboard_collector',
+    status: 'success',
+    reason: 'not_due',
+    bdlRequests: 0,
+    refused,
+    seasonTypes,
+    durationMs: Date.now() - startedMs,
+  };
+}
+
 export async function runLambdaScoreboard(deps: ScoreboardLambdaDeps = {}): Promise<ScoreboardCycleResult> {
   const env = deps.env ?? process.env;
   const decision = resolveScoreboardCollection(env);
@@ -107,56 +162,77 @@ export async function runLambdaScoreboard(deps: ScoreboardLambdaDeps = {}): Prom
         `BDL_RATE_LIMIT_MAX_RETRIES exceeds the physical envelope of ${MAX_ACCEPTED_RATE_LIMIT_RETRIES}`
     );
   }
-  const admissionInput = await loadAdmission(deps, deps.now ?? new Date());
-  if (!admissionInput.ok) return failed(admissionInput.reason);
-  const storage = admissionInput.storage;
-  noteOperatorReview(storage.measurement.clusterBytes);
-  const admission = await admitPersistentWrite({
-    writerId: SCOREBOARD_WRITER_ID,
-    kind: 'scoreboard',
-    invocationId: storage.invocationId,
-    now: storage.now,
-    measurement: storage.measurement,
-    physicalGrowthBoundBytes: SCOREBOARD_PHYSICAL_GROWTH_BOUND_BYTES,
-    tables: SCOREBOARD_ADMISSION_TABLES,
-    reservations: storage.reservations,
-  });
-  if (!admission.allowed) return failed(admission.reason);
-  if (admission.alreadySettled) {
-    return log({
-      job: 'scoreboard_collector',
-      status: 'success',
-      reason: 'invocation already settled this reservation',
-      bdlRequests: 0,
-      refused: [],
-      seasonTypes: [],
-      durationMs: 0,
-    });
+  if (deps.reservationRefusal) return failed(deps.reservationRefusal);
+  if (decision.seasonTypes.length > SCOREBOARD_MAX_SEASON_TYPES) {
+    return failed(
+      `scoreboard invocation enables ${decision.seasonTypes.length} season types; the envelope allows ${SCOREBOARD_MAX_SEASON_TYPES}`
+    );
   }
-  let noted: { ok: true; version: number } | { ok: false; reason: string };
-  try {
-    noted = await storage.reservations.noteWriteIntent({
-      invocationId: storage.invocationId,
-      writerId: SCOREBOARD_WRITER_ID,
-      boundBytes: SCOREBOARD_PHYSICAL_GROWTH_BOUND_BYTES,
-      intentAt: storage.now,
-      inWrite: true,
-    });
-  } catch {
-    return failed('reservation service failed; refusing the write');
-  }
-  if (!noted.ok) return failed(noted.reason);
 
+  const startedMs = Date.now();
+  const now = deps.now ?? new Date();
   let pool: import('pg').Pool | undefined;
-  if (needsPool) {
+  let store = deps.store;
+  if (!store) {
     const { createLambdaPgPool } = await import('@/lib/runtime/lambda-pg-pool');
+    const { createPgScoreboardStore } = await import('./store');
     pool = createLambdaPgPool(env);
+    store = createPgScoreboardStore(pool);
   }
   try {
-    let store = deps.store;
-    if (!store) {
-      const { createPgScoreboardStore } = await import('./store');
-      store = createPgScoreboardStore(pool!);
+    let plans: Array<{ seasonType: ScoreboardSeasonType; plan: ScoreboardTickPlan }>;
+    try {
+      plans = await readPollingEligibility(store, decision.seasonTypes, now);
+    } catch {
+      return failed('schedule read failed; refusing to treat the slate as idle');
+    }
+    const odds = resolveScoreboardOddsCollection(env, decision);
+    const due = plans.some((item) => item.plan.gamesRequest != null) || odds.enabled;
+    if (!due) return log(notDueResult(plans, decision.refused, startedMs));
+
+    const admissionInput = await loadAdmission(deps, now);
+    if (!admissionInput.ok) return failed(admissionInput.reason);
+    const storage = admissionInput.storage;
+    noteOperatorReview(storage.measurement.clusterBytes);
+    const admission = await admitPersistentWrite({
+      writerId: SCOREBOARD_WRITER_ID,
+      kind: 'scoreboard',
+      invocationId: storage.invocationId,
+      now: storage.now,
+      measurement: storage.measurement,
+      physicalGrowthBoundBytes: SCOREBOARD_PHYSICAL_GROWTH_BOUND_BYTES,
+      tables: SCOREBOARD_ADMISSION_TABLES,
+      reservations: storage.reservations,
+    });
+    if (!admission.allowed) return failed(admission.reason);
+    if (admission.alreadySettled) {
+      return log({
+        job: 'scoreboard_collector',
+        status: 'success',
+        reason: 'invocation already settled this reservation',
+        bdlRequests: 0,
+        refused: [],
+        seasonTypes: [],
+        durationMs: Date.now() - startedMs,
+      });
+    }
+    let noted: { ok: true; version: number } | { ok: false; reason: string };
+    try {
+      noted = await storage.reservations.noteWriteIntent({
+        invocationId: storage.invocationId,
+        writerId: SCOREBOARD_WRITER_ID,
+        boundBytes: SCOREBOARD_PHYSICAL_GROWTH_BOUND_BYTES,
+        intentAt: storage.now,
+        inWrite: true,
+      });
+    } catch {
+      return failed('reservation service failed; refusing the write');
+    }
+    if (!noted.ok) return failed(noted.reason);
+
+    if (needsPool && !pool) {
+      const { createLambdaPgPool } = await import('@/lib/runtime/lambda-pg-pool');
+      pool = createLambdaPgPool(env);
     }
     let fetch = deps.fetch;
     if (!fetch) {
