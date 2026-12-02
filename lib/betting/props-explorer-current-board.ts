@@ -1,6 +1,7 @@
 import { query } from '@/lib/db';
 import { noVigProbability } from '@/lib/betting/market-probability';
-import { isActivePaperBetAllowed, LATEST_OBSERVED_LINE_LABEL } from '@/lib/betting/props-market-context';
+import { isActivePaperBetAllowed, LATEST_OBSERVED_LINE_LABEL, STALE_OBSERVED_LINE_LABEL } from '@/lib/betting/props-market-context';
+import type { HistoricalUnavailableGame } from '@/lib/betting/props-explorer-historical-closing';
 import { priceScopeForBooks, type GetPlayerPropsForExplorerInput, type PropsExplorerBestPrice, type PropsExplorerRow, type SelectedExplorerGame } from '@/lib/betting/props-explorer-serving';
 import {
   defaultCurrentBoardStore,
@@ -124,19 +125,18 @@ export async function serveLivePropsFromCurrentBoard(input: GetPlayerPropsForExp
   sort: string;
   selectedGame: SelectedExplorerGame | null;
   priceScope: 'selected_books' | 'market';
+  unavailableGames?: HistoricalUnavailableGame[];
 }> {
   const store: CurrentBoardStore = input.store ?? defaultCurrentBoardStore();
   const gameId = (input.gameId ?? '').trim();
   let games: GameIdentity[] = [];
   if (gameId) {
-    if (input.selectedGame?.found) {
-      games = [{
-        gameId,
-        startTime: input.gameStart == null ? null : input.gameStart instanceof Date ? input.gameStart.toISOString() : String(input.gameStart),
-        awayAbbr: input.selectedGame.awayAbbr,
-        homeAbbr: input.selectedGame.homeAbbr,
-      }];
-    }
+    games = [{
+      gameId,
+      startTime: input.gameStart == null ? null : input.gameStart instanceof Date ? input.gameStart.toISOString() : String(input.gameStart),
+      awayAbbr: input.selectedGame?.awayAbbr ?? null,
+      homeAbbr: input.selectedGame?.homeAbbr ?? null,
+    }];
   } else {
     const found = await query<{ game_id: string; start_time: string | Date | null; away_abbr: string | null; home_abbr: string | null }>(GAMES_SQL, [input.dateEt]);
     games = (Array.isArray(found) ? found : []).map((game) => ({
@@ -148,15 +148,26 @@ export async function serveLivePropsFromCurrentBoard(input: GetPlayerPropsForExp
   }
 
   const boards: Array<{ game: GameIdentity; board: Extract<CurrentBoardResponse, { available: true }> }> = [];
+  const unavailableGames: HistoricalUnavailableGame[] = [];
   for (const game of games) {
-    const board = await readCurrentBoard({ store, gameId: game.gameId, now: input.now.toISOString() });
+    const board = await readCurrentBoard({
+      store,
+      gameId: game.gameId,
+      now: input.now.toISOString(),
+      includeStale: true,
+    });
     if (board.available) boards.push({ game, board });
+    else unavailableGames.push({ gameId: game.gameId, reason: board.reason });
   }
   const playerIds = [...new Set(boards.flatMap((item) => item.board.rows.map((row) => row.playerId)))];
   const names = new Map<string, string | null>();
   if (playerIds.length > 0) {
-    const players = await query<{ player_id: string; full_name: string | null }>(PLAYERS_SQL, [playerIds]);
-    for (const player of Array.isArray(players) ? players : []) names.set(String(player.player_id), player.full_name ?? null);
+    try {
+      const players = await query<{ player_id: string; full_name: string | null }>(PLAYERS_SQL, [playerIds]);
+      for (const player of Array.isArray(players) ? players : []) names.set(String(player.player_id), player.full_name ?? null);
+    } catch {
+      // A restricted player read leaves names empty. The published board still serves.
+    }
   }
 
   const universe: ListedRow[] = [];
@@ -220,8 +231,9 @@ export async function serveLivePropsFromCurrentBoard(input: GetPlayerPropsForExp
       movement: null,
       snapshotAt: entry.board.observedAt,
       marketContext: 'live',
-      lineLabel: LATEST_OBSERVED_LINE_LABEL,
-      paperBetAllowed: isActivePaperBetAllowed({ gameStartTime: entry.game.startTime, now: input.now }),
+      lineLabel: entry.board.freshness === 'stale' ? STALE_OBSERVED_LINE_LABEL : LATEST_OBSERVED_LINE_LABEL,
+      paperBetAllowed: entry.board.freshness === 'fresh'
+        && isActivePaperBetAllowed({ gameStartTime: entry.game.startTime, now: input.now }),
       sourceTable: S3_CURRENT_PROPS_SOURCE,
       nbaPlayerId: null,
       awayTeamAbbr: entry.game.awayAbbr,
@@ -236,12 +248,17 @@ export async function serveLivePropsFromCurrentBoard(input: GetPlayerPropsForExp
   });
 
   const available = boards.length > 0;
+  const onlyStale = available && boards.every((item) => item.board.freshness === 'stale');
   return {
     rows,
     totalMatching,
     marketContext: 'live',
     sourceTable: S3_CURRENT_PROPS_SOURCE,
-    lineLabel: available ? LATEST_OBSERVED_LINE_LABEL : CURRENT_BOARD_UNAVAILABLE_LABEL,
+    lineLabel: !available
+      ? CURRENT_BOARD_UNAVAILABLE_LABEL
+      : onlyStale
+        ? STALE_OBSERVED_LINE_LABEL
+        : LATEST_OBSERVED_LINE_LABEL,
     dateEt: input.dateEt,
     evSelectedTrack: 's3',
     calibrationVersion: null,
@@ -249,5 +266,6 @@ export async function serveLivePropsFromCurrentBoard(input: GetPlayerPropsForExp
     sort,
     selectedGame: input.selectedGame,
     priceScope,
+    ...(unavailableGames.length > 0 ? { unavailableGames } : {}),
   };
 }

@@ -48,7 +48,7 @@ export type CurrentBoardResponse =
         manifestChecksum: string;
       };
       rows: CurrentBoardRow[];
-      freshness: 'fresh';
+      freshness: 'fresh' | 'stale';
       eligibility: 'pregame';
       completeness: {
         status: 'complete';
@@ -146,6 +146,7 @@ function responseFrom(
   pointer: CurrentPointer,
   manifest: PublicationManifest,
   envelope: PlayerPropArchiveEnvelope,
+  freshness: 'fresh' | 'stale',
 ): CurrentBoardResponse {
   return {
     available: true,
@@ -159,7 +160,7 @@ function responseFrom(
       manifestChecksum: pointer.manifestChecksum,
     },
     rows: envelope.rows.map(boardRow),
-    freshness: 'fresh',
+    freshness,
     eligibility: 'pregame',
     completeness: {
       status: 'complete',
@@ -248,6 +249,8 @@ export async function readCurrentBoard(args: {
   gameId: string;
   now: string;
   freshnessMs?: number;
+  /** Explorer display only. Other callers keep a stale board unavailable. */
+  includeStale?: boolean;
   cache?: VerifiedSnapshotCache;
   timing?: (timing: CurrentBoardReadTiming) => void;
 }): Promise<CurrentBoardResponse> {
@@ -269,7 +272,7 @@ export async function readCurrentBoard(args: {
     emitTiming({
       event: 'current_board_read',
       gameId: args.gameId,
-      result: response.available ? 'fresh' : response.reason,
+      result: response.available ? response.freshness : response.reason,
       cache,
       pointerMs,
       manifestMs,
@@ -303,8 +306,10 @@ export async function readCurrentBoard(args: {
     return finish(unavailable(args.gameId, 'unavailable'), null);
   }
   if (nowMs >= tipMs) return finish(unavailable(args.gameId, 'expired'), null);
-  const freshness = args.freshnessMs ?? BASE_SCHEDULE_FRESHNESS_MS;
-  if (nowMs - observedMs > freshness) return finish(unavailable(args.gameId, 'stale'), null);
+  const freshnessMs = args.freshnessMs ?? BASE_SCHEDULE_FRESHNESS_MS;
+  const pastFreshness = nowMs - observedMs > freshnessMs;
+  if (pastFreshness && args.includeStale !== true) return finish(unavailable(args.gameId, 'stale'), null);
+  const boardFreshness: 'fresh' | 'stale' = pastFreshness ? 'stale' : 'fresh';
 
   const manifestStarted = performance.now();
   let manifest: PublicationManifest | null;
@@ -334,7 +339,7 @@ export async function readCurrentBoard(args: {
       || publicationEvidenceProblem(agreedManifest, snapshot.envelope) != null;
     phases.verifyMs += performance.now() - evidenceStarted;
     if (evidenceFailed || !snapshot) return finish(unavailable(args.gameId, 'unavailable'), null);
-    return finish(responseFrom(args.gameId, pointer, agreedManifest, snapshot.envelope), snapshot.decodedBytes);
+    return finish(responseFrom(args.gameId, pointer, agreedManifest, snapshot.envelope, boardFreshness), snapshot.decodedBytes);
   } catch {
     return finish(unavailable(args.gameId, 'unavailable'), null);
   }
