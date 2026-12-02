@@ -297,6 +297,8 @@ export type StorageReservationStore = {
   releaseStranded(input: StrandedReleaseInput): Promise<
     { ok: true; version: number; protectedBytes: number } | { ok: false; reason: string; protectedBytes: number }
   >;
+  /** Consistent ledger read. Recovery uses it once; a failed release is not retried from this read. */
+  readLedger?(): Promise<{ version: number; ledger: ReservationLedger }>;
 };
 
 export type StrandedReleaseInput = {
@@ -495,6 +497,10 @@ export class MemoryStorageReservationStore implements StorageReservationStore {
   /** Test inspection. Production callers use reserve and settle. */
   snapshot(): ReservationLedger {
     return cloneLedger(this.ledger);
+  }
+
+  readLedger(): Promise<{ version: number; ledger: ReservationLedger }> {
+    return this.exclusive(() => ({ version: this.version, ledger: cloneLedger(this.ledger) }));
   }
 }
 

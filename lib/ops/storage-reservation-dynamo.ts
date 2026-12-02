@@ -170,6 +170,10 @@ export function createDynamoStorageReservationStore(
       return { ok: false, reason: 'reservation service could not commit a conditional update' };
     },
 
+    async readLedger() {
+      return read();
+    },
+
     async releaseStranded(input: StrandedReleaseInput) {
       const assessed = assessStrandedRecovery(input);
       if (!assessed.ok) return { ok: false, reason: assessed.reason, protectedBytes: 0 };

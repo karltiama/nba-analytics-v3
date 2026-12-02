@@ -36,12 +36,19 @@ import {
   guardAcqLedger,
   observedGrowthVerdict,
 } from '@/lib/ops/storage-growth-bounds';
-import type { ScoreboardStore } from './store';
+import { createPgScoreboardStore, type ScoreboardStore } from './store';
 import { wireProductionScoreboard } from './production-storage';
+import {
+  proveScoreboardOwnerIdle,
+  releaseOneIdleScoreboardHold,
+  SCOREBOARD_WRITER_ID,
+  withScoreboardWriterFence,
+  type FenceClient,
+  type FencePool,
+} from '@/lib/ops/storage-reservation-fence';
 
 /** Log-only operator signal. Admission still uses the 450,000,000 byte halt. */
 export const SCOREBOARD_OPERATOR_REVIEW_BYTES = 425_000_000;
-const SCOREBOARD_WRITER_ID = 'scoreboard-collector';
 
 export type ScoreboardLambdaDeps = {
   env?: Record<string, string | undefined>;
@@ -61,6 +68,17 @@ export type ScoreboardLambdaDeps = {
   invocationId?: string;
   /** Set by production wiring when the reservation table or invocation id is unusable. */
   reservationRefusal?: string;
+  /**
+   * Test double for the idle-owner proof. Production proves it with the writer lock
+   * and pg_stat_activity. A false result does not release.
+   */
+  ownerIdleProof?: (hold: {
+    invocationId: string;
+    intentAt?: string;
+    inWrite?: boolean;
+  }) => Promise<{ ok: false; reason: string } | { ok: true; activityObservedAt: string }>;
+  /** Test double for the pre-write owner check. Production reads the ledger under the writer lock. */
+  ownerFence?: () => Promise<{ ok: true } | { ok: false; reason: string }>;
 };
 
 const SCOREBOARD_ADMISSION_TABLES = [
@@ -190,6 +208,23 @@ export async function runLambdaScoreboard(deps: ScoreboardLambdaDeps = {}): Prom
     const due = plans.some((item) => item.plan.gamesRequest != null) || odds.enabled;
     if (!due) return log(notDueResult(plans, decision.refused, startedMs));
 
+    if (deps.reservations?.readLedger && (deps.ownerIdleProof || pool)) {
+      const prove = deps.ownerIdleProof
+        ? async (hold: { invocationId: string; intentAt?: string; inWrite?: boolean }) => deps.ownerIdleProof!(hold)
+        : async (hold: { invocationId: string; intentAt?: string; inWrite?: boolean }) =>
+            proveScoreboardOwnerIdle(pool as FencePool, hold);
+      await releaseOneIdleScoreboardHold({
+        reservations: deps.reservations,
+        currentInvocationId: deps.invocationId ?? '',
+        now,
+        measure: async () => {
+          if (!deps.measureCluster) throw new Error('recovery measurement is missing');
+          return deps.measureCluster();
+        },
+        prove,
+      });
+    }
+
     const admissionInput = await loadAdmission(deps, now);
     if (!admissionInput.ok) return failed(admissionInput.reason);
     const storage = admissionInput.storage;
@@ -230,68 +265,91 @@ export async function runLambdaScoreboard(deps: ScoreboardLambdaDeps = {}): Prom
     }
     if (!noted.ok) return failed(noted.reason);
 
-    if (needsPool && !pool) {
-      const { createLambdaPgPool } = await import('@/lib/runtime/lambda-pg-pool');
-      pool = createLambdaPgPool(env);
-    }
-    let fetch = deps.fetch;
-    if (!fetch) {
-      const { createAcquiringBdlFetch } = await import('@/lib/games/status-sync-acquisition');
-      let ledger = deps.ledger;
-      if (!ledger) {
-        const { createPgAcqLedgerWriter } = await import('@/lib/acquisition/ledger-pg');
-        ledger = createPgAcqLedgerWriter(pool!);
+    const admitted = async (client?: FenceClient): Promise<ScoreboardCycleResult> => {
+      if (deps.ownerFence) {
+        const fence = await deps.ownerFence();
+        if (!fence.ok) return failed(fence.reason);
       }
-      ledger = guardAcqLedger(ledger);
-      let archiveStore = deps.archiveStore;
-      if (!archiveStore) {
-        const { S3AcqArchiveStore } = await import('@/lib/acquisition/s3-store');
-        archiveStore = new S3AcqArchiveStore({ bucket });
+      const cycleStore = client ? createPgScoreboardStore(client) : store;
+      if (needsPool && !pool && !client) {
+        const { createLambdaPgPool } = await import('@/lib/runtime/lambda-pg-pool');
+        pool = createLambdaPgPool(env);
       }
-      const acqDeps = {
-        env,
-        apiKey: bdlApiKey(env),
-        archiveStore,
-        ledger,
-        rawPrefix: (env.NBA_RAW_PREFIX ?? '').trim() || undefined,
-      };
-      const identity = (endpointFamily: string) => ({
-        collector: SCOREBOARD_COLLECTOR,
-        endpointFamily,
-        defaultWorker: SCOREBOARD_WORKER,
-      });
-      fetch = {
-        games: createAcquiringBdlFetch(acqDeps, identity(SCOREBOARD_GAMES_FAMILY)),
-        liveBox: createAcquiringBdlFetch(acqDeps, identity(SCOREBOARD_LIVE_BOX_FAMILY)),
-        odds: createAcquiringBdlFetch(acqDeps, identity(SCOREBOARD_ODDS_FAMILY)),
-      };
-    }
-    const result = await runScoreboardCycle({ env, now: deps.now, store, fetch });
-    if (result.status !== 'success') {
-      await retainReservation(storage);
+      let fetch = deps.fetch;
+      if (!fetch) {
+        const { createAcquiringBdlFetch } = await import('@/lib/games/status-sync-acquisition');
+        let ledger = deps.ledger;
+        if (!ledger) {
+          const { createPgAcqLedgerWriter } = await import('@/lib/acquisition/ledger-pg');
+          ledger = createPgAcqLedgerWriter((client ?? pool)!);
+        }
+        ledger = guardAcqLedger(ledger);
+        let archiveStore = deps.archiveStore;
+        if (!archiveStore) {
+          const { S3AcqArchiveStore } = await import('@/lib/acquisition/s3-store');
+          archiveStore = new S3AcqArchiveStore({ bucket });
+        }
+        const acqDeps = {
+          env,
+          apiKey: bdlApiKey(env),
+          archiveStore,
+          ledger,
+          rawPrefix: (env.NBA_RAW_PREFIX ?? '').trim() || undefined,
+        };
+        const identity = (endpointFamily: string) => ({
+          collector: SCOREBOARD_COLLECTOR,
+          endpointFamily,
+          defaultWorker: SCOREBOARD_WORKER,
+        });
+        fetch = {
+          games: createAcquiringBdlFetch(acqDeps, identity(SCOREBOARD_GAMES_FAMILY)),
+          liveBox: createAcquiringBdlFetch(acqDeps, identity(SCOREBOARD_LIVE_BOX_FAMILY)),
+          odds: createAcquiringBdlFetch(acqDeps, identity(SCOREBOARD_ODDS_FAMILY)),
+        };
+      }
+      const result = await runScoreboardCycle({ env, now: deps.now, store: cycleStore, fetch });
+      if (result.status !== 'success') {
+        await retainReservation(storage);
+        return log(result);
+      }
+      const writeFinishedAt = new Date().toISOString();
+      const growth = await postWriteGrowth(deps, storage, writeFinishedAt);
+      if (!growth.ok) {
+        await retainReservation(storage);
+        return log({ ...result, status: 'failed', reason: growth.reason });
+      }
+      const verdict = observedGrowthVerdict(
+        growth.beforeBytes,
+        growth.afterBytes,
+        SCOREBOARD_PHYSICAL_GROWTH_BOUND_BYTES
+      );
+      if (!verdict.ok) {
+        await retainReservation(storage);
+        return log({ ...result, status: 'failed', reason: verdict.reason });
+      }
+      if (growth.databaseObservedAt) {
+        await admission.settle({ databaseObservedAt: growth.databaseObservedAt });
+      } else {
+        await admission.settle();
+      }
       return log(result);
+    };
+
+    if (pool && !deps.fetch && !deps.ownerFence && storage.reservations.readLedger) {
+      const fenced = await withScoreboardWriterFence(
+        pool as FencePool,
+        storage.invocationId,
+        async () => {
+          const ledger = await storage.reservations.readLedger?.();
+          const hold = ledger?.ledger.active[storage.invocationId];
+          return hold?.writerId === SCOREBOARD_WRITER_ID && hold.boundBytes === SCOREBOARD_PHYSICAL_GROWTH_BOUND_BYTES;
+        },
+        (client) => admitted(client)
+      );
+      if (!fenced.ok) return failed(fenced.reason);
+      return fenced.value;
     }
-    const writeFinishedAt = new Date().toISOString();
-    const growth = await postWriteGrowth(deps, storage, writeFinishedAt);
-    if (!growth.ok) {
-      await retainReservation(storage);
-      return log({ ...result, status: 'failed', reason: growth.reason });
-    }
-    const verdict = observedGrowthVerdict(
-      growth.beforeBytes,
-      growth.afterBytes,
-      SCOREBOARD_PHYSICAL_GROWTH_BOUND_BYTES
-    );
-    if (!verdict.ok) {
-      await retainReservation(storage);
-      return log({ ...result, status: 'failed', reason: verdict.reason });
-    }
-    if (growth.databaseObservedAt) {
-      await admission.settle({ databaseObservedAt: growth.databaseObservedAt });
-    } else {
-      await admission.settle();
-    }
-    return log(result);
+    return admitted();
   } finally {
     if (pool) await pool.end();
   }
