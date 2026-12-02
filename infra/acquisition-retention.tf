@@ -83,16 +83,15 @@ resource "aws_iam_role_policy" "lambda_acquisition_retention_objects" {
 }
 
 resource "aws_lambda_function" "acquisition_retention" {
-  filename                       = data.archive_file.acquisition_retention.output_path
-  function_name                  = "nba-acquisition-retention"
-  role                           = aws_iam_role.lambda_acquisition_retention_execution.arn
-  handler                        = "index.handler"
-  runtime                        = "nodejs22.x"
-  architectures                  = ["x86_64"]
-  timeout                        = 30
-  memory_size                    = 256
-  reserved_concurrent_executions = 1
-  source_code_hash               = data.archive_file.acquisition_retention.output_base64sha256
+  filename         = data.archive_file.acquisition_retention.output_path
+  function_name    = "nba-acquisition-retention"
+  role             = aws_iam_role.lambda_acquisition_retention_execution.arn
+  handler          = "index.handler"
+  runtime          = "nodejs22.x"
+  architectures    = ["x86_64"]
+  timeout          = 30
+  memory_size      = 256
+  source_code_hash = data.archive_file.acquisition_retention.output_base64sha256
 
   environment {
     variables = {
