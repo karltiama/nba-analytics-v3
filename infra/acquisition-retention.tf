@@ -12,8 +12,12 @@ variable "acquisition_retention_database_url" {
 
 locals {
   acquisition_retention_raw_prefix = trim(var.nba_raw_prefix, "/")
-  acquisition_retention_envelopes  = "arn:aws:s3:::${var.nba_data_bucket_name}/${local.acquisition_retention_raw_prefix}/source=balldontlie/league=nba/season=2026/entity=acq_games/*"
-  acquisition_retention_cold       = "arn:aws:s3:::${var.nba_data_bucket_name}/ops-ledger/version=acq-ledger-cold.v1/*"
+  acquisition_retention_envelopes = [
+    "arn:aws:s3:::${var.nba_data_bucket_name}/${local.acquisition_retention_raw_prefix}/source=balldontlie/league=nba/season=2026/entity=acq_games/*",
+    "arn:aws:s3:::${var.nba_data_bucket_name}/${local.acquisition_retention_raw_prefix}/source=balldontlie/league=nba/season=2026/entity=acq_scoreboard_games/*",
+    "arn:aws:s3:::${var.nba_data_bucket_name}/${local.acquisition_retention_raw_prefix}/source=balldontlie/league=nba/season=2026/entity=acq_box_scores_live/*",
+  ]
+  acquisition_retention_cold = "arn:aws:s3:::${var.nba_data_bucket_name}/ops-ledger/version=acq-ledger-cold.v1/*"
 }
 
 data "archive_file" "acquisition_retention" {

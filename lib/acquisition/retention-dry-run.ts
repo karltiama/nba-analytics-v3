@@ -339,27 +339,36 @@ export async function verifyAcquisitionContent(
   try {
     env = await readArchivedEnvelope(store, candidate.s3Key);
   } catch (err) {
-    const missing = err instanceof Error && err.message.startsWith('acquisition object not found');
+    const message = err instanceof Error ? err.message : '';
+    const missing = message.startsWith('acquisition object not found');
+    const checksum = message.startsWith('body checksum mismatch')
+      || message.startsWith('envelope checksum mismatch')
+      || message.startsWith('metadata claims a body');
     return {
       objectExists: !missing,
       contentVerified: false,
       identityMatches: false,
       envelopeChecksumMatches: false,
       bodyChecksumMatches: false,
-      reason: missing ? 's3_object_not_verified' : 'content_checksum_not_verified',
+      reason: missing ? 's3_object_not_verified' : checksum ? 'content_checksum_not_verified' : 'archive_read_failed',
     };
   }
   const identityMatches = env.identity.request_id === candidate.requestId;
   const envelopeChecksumMatches = envelopeSha256(env) === candidate.envelopeSha256;
   const bodyChecksumMatches = (env.response?.body_sha256 ?? null) === candidate.bodySha256;
   const contentVerified = identityMatches && envelopeChecksumMatches && bodyChecksumMatches;
+  const reason = !identityMatches
+    ? 'archive_identity_mismatch'
+    : contentVerified
+      ? 'content_checksum_verified'
+      : 'content_checksum_not_verified';
   return {
     objectExists: true,
     contentVerified,
     identityMatches,
     envelopeChecksumMatches,
     bodyChecksumMatches,
-    reason: contentVerified ? 'content_checksum_verified' : 'content_checksum_not_verified',
+    reason,
   };
 }
 

@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
+import { gunzipSync, gzipSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
 import { archiveEnvelope, InMemoryAcqArchiveStore } from '@/lib/acquisition/archive';
 import { captureFetch, sha256Hex } from '@/lib/acquisition/capture';
@@ -271,6 +272,106 @@ describe('acquisition retention dry-run', () => {
     });
     expect(wrong.identityMatches).toBe(false);
     expect(wrong.contentVerified).toBe(false);
+    expect(wrong.reason).toBe('archive_identity_mismatch');
     expect(store.putCalls).toBe(writes);
+  });
+
+  it('verifies scoreboard and live box-score envelopes with the same checksum rules', async () => {
+    for (const family of ['scoreboard_games', 'box_scores_live'] as const) {
+      const store = new InMemoryAcqArchiveStore();
+      const cap = await captureFetch({
+        url: `https://api.example.test/v1/${family}`,
+        fetchImpl: async () => new Response('{"data":[{"id":1}]}', { status: 200 }),
+        now: () => new Date('2026-10-01T18:00:00.000Z'),
+      });
+      const env = buildEnvelope({
+        collector: { name: 'unit-test', version: 'test-sha' },
+        provider: 'balldontlie',
+        league: 'nba',
+        endpoint_family: family,
+        capture: cap,
+        page_index: 0,
+        identity: { request_id: `req-${family}`, pull_run_id: 'run1', attempt: 1 },
+        scope: { kind: 'date', scope_id: '2026-10-01', season: 2026 },
+      });
+      const archived = await archiveEnvelope({ store, envelope: env, now: () => new Date('2026-10-01T18:00:01.000Z') });
+      expect(archived.status).toBe('ARCHIVED');
+      if (archived.status !== 'ARCHIVED') return;
+      expect(archived.key).toContain(`entity=acq_${family}/`);
+      const verified = await verifyAcquisitionContent(store, {
+        requestId: `req-${family}`,
+        s3Key: archived.key,
+        envelopeSha256: envelopeSha256(env),
+        bodySha256: env.response!.body_sha256,
+      });
+      expect(verified).toMatchObject({
+        contentVerified: true,
+        envelopeChecksumMatches: true,
+        bodyChecksumMatches: true,
+        reason: 'content_checksum_verified',
+      });
+    }
+  });
+
+  it('rejects an envelope whose declared body hash does not match the body', async () => {
+    const store = new InMemoryAcqArchiveStore();
+    const cap = await captureFetch({
+      url: 'https://api.example.test/v1/scoreboard',
+      fetchImpl: async () => new Response('{"data":[]}', { status: 200 }),
+      now: () => new Date('2026-10-01T18:00:00.000Z'),
+    });
+    const env = buildEnvelope({
+      collector: { name: 'unit-test', version: 'test-sha' },
+      provider: 'balldontlie',
+      league: 'nba',
+      endpoint_family: 'scoreboard_games',
+      capture: cap,
+      page_index: 0,
+      identity: { request_id: 'req-corrupt', pull_run_id: 'run1', attempt: 1 },
+      scope: { kind: 'date', scope_id: '2026-10-01', season: 2026 },
+    });
+    const archived = await archiveEnvelope({ store, envelope: env, now: () => new Date('2026-10-01T18:00:01.000Z') });
+    expect(archived.status).toBe('ARCHIVED');
+    if (archived.status !== 'ARCHIVED') return;
+    const stored = store.objects.get(archived.key);
+    expect(stored).toBeTruthy();
+    const parsed = JSON.parse(gunzipSync(stored!.body).toString('utf8')) as { response: { body_sha256: string } };
+    parsed.response.body_sha256 = 'aa'.repeat(32);
+    stored!.body = gzipSync(Buffer.from(JSON.stringify(parsed)));
+    const verified = await verifyAcquisitionContent(store, {
+      requestId: 'req-corrupt',
+      s3Key: archived.key,
+      envelopeSha256: envelopeSha256(env),
+      bodySha256: env.response!.body_sha256,
+    });
+    expect(verified).toMatchObject({
+      contentVerified: false,
+      reason: 'content_checksum_not_verified',
+    });
+  });
+
+  it('keeps an unreadable object blocked without calling it a checksum mismatch', async () => {
+    const store = {
+      async putIfAbsent() {
+        throw new Error('unused');
+      },
+      async head() {
+        return null;
+      },
+      async get() {
+        throw new Error('AccessDenied');
+      },
+    };
+    const verified = await verifyAcquisitionContent(store, {
+      requestId: 'req-denied',
+      s3Key: 'raw/source=balldontlie/league=nba/season=2026/entity=acq_scoreboard_games/dt=2026-10-01/request_id=req-denied.json.gz',
+      envelopeSha256: HASH,
+      bodySha256: HASH,
+    });
+    expect(verified).toMatchObject({
+      objectExists: true,
+      contentVerified: false,
+      reason: 'archive_read_failed',
+    });
   });
 });

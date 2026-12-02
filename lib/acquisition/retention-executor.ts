@@ -162,7 +162,7 @@ export async function runIsolatedAcquisitionRetention(input: {
       stopScan = true;
       break;
     }
-    const selected = input.onlyIds
+    const selected: Awaited<ReturnType<SqlClient['query']>> = input.onlyIds
       ? await input.reader.query(RETENTION_ID_SELECT_SQL, [input.onlyIds])
       : await input.reader.query(ACQUISITION_RETENTION_SCAN_SQL, [cursorAt, cursorId, ACQUISITION_SCAN_PAGE_SIZE]);
     if (!input.onlyIds) {
@@ -224,7 +224,7 @@ export async function runIsolatedAcquisitionRetention(input: {
         bodySha256: record.body_sha256,
       });
       if (!content.contentVerified) {
-        report.blocked.push({ id: requestId, reason: 'content_checksum_not_verified' });
+        report.blocked.push({ id: requestId, reason: content.reason });
         continue;
       }
       const published = await publishAcquisitionColdRecord(input.store, record);
