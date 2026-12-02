@@ -39,8 +39,18 @@ locals {
   shadow_schedule_state             = contains(local.essential_ingestion_schedule_allowlist, "shadow") ? "ENABLED" : (local.ingestion_schedule_lock ? "DISABLED" : (local.family_schedule_enabled.shadow ? "ENABLED" : "DISABLED"))
   scoreboard_schedule_state         = contains(local.essential_ingestion_schedule_allowlist, "scoreboard") ? "ENABLED" : (local.ingestion_schedule_lock ? "DISABLED" : (local.family_schedule_enabled.scoreboard ? "ENABLED" : "DISABLED"))
   nightly_bdl_certified_code_sha256 = "rDv88bhZggW9lNdPbVWVMZBSwdC/UbM6RKfDEK+STSI="
+  # The shared lambda_env login is the privileged role. Nightly keeps the
+  # restricted ingestion login supplied only by nightly_lambda_env.
+  nightly_database_url = lookup(var.nightly_lambda_env, "SUPABASE_DB_URL", "")
 
   player_props_bundle_hash = data.archive_file.player_props.output_base64sha256
+}
+
+variable "nightly_lambda_env" {
+  description = "Nightly database identity. SUPABASE_DB_URL must be the court_context_ingestion login. Other nightly settings stay in lambda_env."
+  type        = map(string)
+  default     = {}
+  sensitive   = true
 }
 
 # Package from deterministic .package bundle (esbuild). Build with:
@@ -76,6 +86,10 @@ resource "aws_lambda_function" "nightly_bdl_updater" {
       ], data.aws_lambda_function.nightly_bdl_live.code_sha256)
       error_message = "nightly-bdl-updater CodeSha256 is not the certified package or this prepared archive."
     }
+    precondition {
+      condition     = can(regex("^postgres(ql)?://court_context_ingestion[.:]", local.nightly_database_url))
+      error_message = "nightly_lambda_env.SUPABASE_DB_URL must use the court_context_ingestion login."
+    }
   }
 
   environment {
@@ -84,6 +98,8 @@ resource "aws_lambda_function" "nightly_bdl_updater" {
       local.bdl_rate_limit_env,
       var.lambda_env,
       {
+        # Last merge wins over the privileged URL in lambda_env.
+        SUPABASE_DB_URL           = local.nightly_database_url
         BDL_RATE_LIMIT_TABLE      = aws_dynamodb_table.bdl_rate_limit.name
         BDL_RATE_LIMIT_BACKEND    = "dynamodb"
         BDL_RATE_LIMIT_WORKER     = "nightly-bdl-updater"

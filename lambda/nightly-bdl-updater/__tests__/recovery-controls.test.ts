@@ -1,5 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MemoryStorageReservationStore } from '@/lib/ops/storage-admission';
+import { CLUSTER_WARNING_BYTES } from '@/lib/ops/storage-budget';
+import {
+  SCOREBOARD_PHYSICAL_GROWTH_BOUND_BYTES,
+  statisticalRecoveryPhysicalBound,
+} from '@/lib/ops/storage-growth-bounds';
+import { boundedRecoveryAuthorization, boundedRecoveryOperatingRoom } from '../bounded-recovery';
 import { validateGameBox, type StatLine } from '../box-completeness';
 import { PLAYER_SEASON_SQL, TEAM_SEASON_SQL } from '../recovery-execute';
 import {
@@ -40,6 +46,7 @@ const h = vi.hoisted(() => ({
   retry429: false,
   exhaustBeforeNextPage: false,
   trailingEmptyStats: false,
+  login: 'court_context_ingestion',
 }));
 
 vi.mock('pg', () => {
@@ -56,6 +63,15 @@ vi.mock('pg', () => {
       if (h.holdFirstLock && h.lockWaits > 1) {
         throw new Error('advisory lock held by the uncommitted recovery');
       }
+    }
+    if (sql.includes('current_user')) return { rows: [{ login: h.login }] };
+    if (sql.includes('from raw.teams')) {
+      return {
+        rows: [
+          { id: 10, abbreviation: 'ORL' },
+          { id: 20, abbreviation: 'ATL' },
+        ],
+      };
     }
     if (sql.includes('yesterday_et')) {
       return { rows: [{ yesterday_et: '2026-10-19', today_et: '2026-10-20', schedule_end_et: '2026-11-03' }] };
@@ -565,7 +581,9 @@ describe('recovery handler', () => {
     h.retry429 = false;
     h.exhaustBeforeNextPage = false;
     h.trailingEmptyStats = false;
+    h.login = 'court_context_ingestion';
     delete process.env.RECOVERY_ONLY;
+    delete process.env.STATISTICAL_RECOVERY_AUTHORIZATION;
     vi.spyOn(console, 'log').mockImplementation(() => {});
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     vi.spyOn(console, 'error').mockImplementation(() => {});
@@ -981,5 +999,277 @@ describe('recovery handler', () => {
     expect(JSON.parse(response.body).writesCommitted).toBe(false);
     expect(h.connects).toBe(0);
     expect(h.releases).toEqual([]);
+  });
+});
+
+describe('bounded statistical recovery', () => {
+  const gameId = 21717922;
+  const expected = { gameId, homeTeamId: 10, awayTeamId: 20, homeScore: 86, awayScore: 80 };
+
+  function manifest(gameIds: number[], extra: Record<string, unknown> = {}) {
+    return {
+      recovery: {
+        mode: 'execute',
+        seasonStartYear: 2026,
+        startDate: '2026-10-21',
+        endDate: '2026-10-21',
+        gameIds,
+        expected: gameIds.map((id) => ({ ...expected, gameId: id })),
+        ...extra,
+      },
+    };
+  }
+
+  function authorize(event: ReturnType<typeof manifest>) {
+    const plan = {
+      startDate: event.recovery.startDate,
+      endDate: event.recovery.endDate,
+      gameIds: [...event.recovery.gameIds].sort((left, right) => left - right),
+    };
+    const authorization = boundedRecoveryAuthorization(plan);
+    event.recovery.authorization = authorization;
+    return authorization;
+  }
+
+  async function prepared(event: ReturnType<typeof manifest>, options?: { clusterBytes?: number; login?: string }) {
+    const authorization = authorize(event);
+    const mod = await loadHandler({
+      ...LIVE,
+      PGS_NORMALIZED_STORAGE: '1',
+      STATISTICAL_RECOVERY_AUTHORIZATION: authorization,
+    });
+    const before = new Date(Date.now() - 20_000).toISOString();
+    let reads = 0;
+    const reservations = new MemoryStorageReservationStore();
+    mod.setBoundedRecoveryArchiveForTests(async () => ({ archived: true, keys: ['archive/bounded-box'] }));
+    mod.setNightlyRunDepsForTests({
+      now: before,
+      invocationId: `bounded-${Date.now()}`,
+      reservations,
+      measurementReader: { async get() { return null; } },
+      measureCluster: async () => {
+        reads += 1;
+        const observed = reads === 1 ? before : new Date().toISOString();
+        return {
+          clusterBytes: options?.clusterBytes ?? 1_000_000,
+          measuredAt: observed,
+          source: 'test',
+          valid: true,
+          complete: true,
+          databaseObservedAt: observed,
+        };
+      },
+    });
+    if (options?.login) h.login = options.login;
+    return { mod, reservations, authorization };
+  }
+
+  beforeEach(() => {
+    h.urls.length = 0;
+    h.calls.length = 0;
+    h.connects = 0;
+    h.games = [game(gameId, { ist_stage: 'group' }), game(21717923)];
+    h.stats = box(gameId);
+    h.status = 0;
+    h.fetchError = null;
+    h.failOn = '';
+    h.login = 'court_context_ingestion';
+    h.releases.length = 0;
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+  });
+
+  afterEach(() => {
+    delete process.env.STATISTICAL_RECOVERY_AUTHORIZATION;
+    delete process.env.PGS_NORMALIZED_STORAGE;
+  });
+
+  it('leaves an ordinary scheduled invoke on the nightly path', async () => {
+    const { handler } = await loadHandler();
+    const response = await handler();
+    const body = JSON.parse(response.body);
+    expect(body.recovery).toBeUndefined();
+    expect(body.status).not.toBe('dry_run');
+    expect(h.urls.some((url) => new URL(url).pathname.endsWith('/stats'))).toBe(false);
+  });
+
+  it('dry-run is the default and does not fetch or write', async () => {
+    const { handler } = await loadHandler();
+    const response = await handler({
+      recovery: {
+        mode: 'dry-run',
+        seasonStartYear: 2026,
+        startDate: '2026-10-21',
+        endDate: '2026-10-21',
+        gameIds: [gameId],
+      },
+    });
+    const body = JSON.parse(response.body);
+    expect(response.statusCode).toBe(200);
+    expect(body.status).toBe('dry_run');
+    expect(body.writesCommitted).toBe(false);
+    expect(body.skippedProviderCalls).toBe(true);
+    expect(h.urls).toEqual([]);
+    expect(h.connects).toBe(0);
+  });
+
+  it('refuses execute without the exact batch authorization before any provider call', async () => {
+    const event = manifest([gameId]);
+    const { handler } = await loadHandler({ ...LIVE, PGS_NORMALIZED_STORAGE: '1' });
+    const response = await handler(event);
+    const body = JSON.parse(response.body);
+    expect(response.statusCode).toBe(500);
+    expect(body.status).toBe('rejected');
+    expect(body.writesCommitted).toBe(false);
+    expect(body.reason).toMatch(/authorization/);
+    expect(h.urls).toEqual([]);
+  });
+
+  it('refuses more than 14 games or a window longer than two dates', async () => {
+    const tooMany = manifest(Array.from({ length: 15 }, (_, index) => gameId + index));
+    const wide = manifest([gameId]);
+    wide.recovery.endDate = '2026-10-23';
+    const { handler } = await loadHandler();
+    const games = JSON.parse((await handler(tooMany)).body);
+    const dates = JSON.parse((await handler(wide)).body);
+    expect(games.status).toBe('rejected');
+    expect(games.reason).toMatch(/14/);
+    expect(dates.status).toBe('rejected');
+    expect(dates.reason).toMatch(/2/);
+    expect(h.urls).toEqual([]);
+  });
+
+  it('writes only the allowlisted game, labels NBA Cup group play as IST, and settles the reservation', async () => {
+    const event = manifest([gameId]);
+    const { mod, reservations } = await prepared(event);
+    const response = await mod.handler(event);
+    const body = JSON.parse(response.body);
+    expect(response.statusCode).toBe(200);
+    expect(body.status).toBe('success');
+    expect(body.writesCommitted).toBe(true);
+    expect(body.reservationSettled).toBe(true);
+    expect(body.committedGameIds).toEqual([gameId]);
+    const writtenIds = h.calls
+      .filter((call) => call.sql.includes('insert into analytics.games'))
+      .map((call) => String(call.values[0]));
+    expect(writtenIds).toEqual([String(gameId)]);
+    expect(writtenIds).not.toContain('21717923');
+    const phase = h.calls.find((call) => call.sql.includes('season_phase'));
+    expect(phase?.values).toEqual([String(gameId), 'IST', 'provider_ist_stage']);
+    expect(h.calls.some((call) => /player_prop/i.test(call.sql))).toBe(false);
+    expect(h.calls.some((call) => call.sql.includes('upsert_player_game_stat'))).toBe(true);
+    const ledger = await reservations.readLedger();
+    expect(Object.keys(ledger.ledger.active)).toEqual([]);
+    expect(Object.values(ledger.ledger.settled).some((hold) => hold.writerId === 'nightly-bdl-updater')).toBe(true);
+  });
+
+  it('repeats the same box through the upsert writer', async () => {
+    const event = manifest([gameId]);
+    const { mod } = await prepared(event);
+    const first = JSON.parse((await mod.handler(event)).body);
+    h.calls.length = 0;
+    let reads = 0;
+    const before = new Date(Date.now() - 20_000).toISOString();
+    mod.setNightlyRunDepsForTests({
+      now: before,
+      invocationId: 'bounded-second',
+      reservations: new MemoryStorageReservationStore(),
+      measurementReader: { async get() { return null; } },
+      measureCluster: async () => {
+        reads += 1;
+        const observed = reads === 1 ? before : new Date().toISOString();
+        return {
+          clusterBytes: 1_000_000,
+          measuredAt: observed,
+          source: 'test',
+          valid: true,
+          complete: true,
+          databaseObservedAt: observed,
+        };
+      },
+    });
+    const second = JSON.parse((await mod.handler(event)).body);
+    expect(first.writesCommitted).toBe(true);
+    expect(second.writesCommitted).toBe(true);
+    expect(second.status).toBe('success');
+    expect(h.calls.some((call) => call.sql.includes('on conflict') || call.sql.includes('upsert_player_game_stat'))).toBe(true);
+  });
+
+  it('does not write a provider game that is outside the manifest', async () => {
+    const event = manifest([gameId, 21717999]);
+    const { mod } = await prepared(event);
+    const response = await mod.handler(event);
+    const body = JSON.parse(response.body);
+    expect(response.statusCode).toBe(500);
+    expect(body.writesCommitted).toBe(false);
+    expect(body.status).not.toBe('success');
+    expect(body.rejected.some((row: { reason: string }) => row.reason === 'game_absent')).toBe(true);
+    expect(body.reservationReleased).toBe(true);
+    expect(h.calls.some((call) => call.sql === 'commit')).toBe(false);
+    expect(h.calls.some((call) => String(call.values[0]) === '21717923')).toBe(false);
+  });
+
+  it('refuses admission before provider acquisition when the reservation does not fit', async () => {
+    const event = manifest([gameId]);
+    const { mod } = await prepared(event, { clusterBytes: 349_000_000 });
+    const response = await mod.handler(event);
+    const body = JSON.parse(response.body);
+    expect(body.status).toBe('storage_denied');
+    expect(body.writesCommitted).toBe(false);
+    expect(body.skippedProviderCalls).toBe(true);
+    expect(h.urls).toEqual([]);
+    expect(h.connects).toBe(0);
+  });
+
+  it('keeps the 2,000,000 byte recovery cap in front of provider acquisition', async () => {
+    const ids = Array.from({ length: 12 }, (_, index) => gameId + index);
+    const event = manifest(ids);
+    const { mod } = await prepared(event);
+    const response = await mod.handler(event);
+    const body = JSON.parse(response.body);
+    expect(body.status).toBe('storage_denied');
+    expect(body.admissionReason).toMatch(/2,000,000/);
+    expect(body.recoveryBoundBytes).toBe(statisticalRecoveryPhysicalBound(12));
+    expect(h.urls).toEqual([]);
+  });
+
+  it('releases the reservation when a write fails partway and does not report success', async () => {
+    h.failOn = 'insert into analytics.games';
+    const event = manifest([gameId]);
+    const { mod, reservations } = await prepared(event);
+    const response = await mod.handler(event);
+    const body = JSON.parse(response.body);
+    expect(response.statusCode).toBe(500);
+    expect(body.status).not.toBe('success');
+    expect(body.writesCommitted).toBe(false);
+    expect(body.reservationReleased).toBe(true);
+    const ledger = await reservations.readLedger();
+    expect(Object.keys(ledger.ledger.active)).toEqual([]);
+  });
+
+  it('refuses a login other than court_context_ingestion and releases the reservation', async () => {
+    const event = manifest([gameId]);
+    const { mod } = await prepared(event, { login: 'postgres' });
+    const response = await mod.handler(event);
+    const body = JSON.parse(response.body);
+    expect(response.statusCode).toBe(500);
+    expect(body.writesCommitted).toBe(false);
+    expect(body.status).not.toBe('success');
+    expect(body.reason).toMatch(/court_context_ingestion/);
+    expect(body.reservationReleased).toBe(true);
+    expect(h.calls.some((call) => call.sql === 'commit')).toBe(false);
+  });
+
+  it('does not start a second batch after a provider failure', async () => {
+    h.fetchError = new Error('provider unavailable');
+    const event = manifest([gameId]);
+    const { mod } = await prepared(event);
+    const response = await mod.handler(event);
+    const body = JSON.parse(response.body);
+    expect(body.writesCommitted).toBe(false);
+    expect(body.status).not.toBe('success');
+    expect(h.urls.length).toBeLessThanOrEqual(4);
+    expect(h.calls.some((call) => call.sql === 'commit')).toBe(false);
   });
 });

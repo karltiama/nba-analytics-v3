@@ -44,6 +44,15 @@ import { fetchBdlLive } from './bdl-live-rate-limit';
 import { requireLiveIngestionSeasonStartYear } from './ingestion-season';
 import { playerGameStatWriteSql } from './player-game-stat-documents';
 import { assertCurrentSeasonStatBatch } from './raw-stat-season-boundary';
+import {
+  boundedRecoveryOperatingRoom,
+  classifyBoundedRecovery,
+  issueBoundedRecoveryGrant,
+  recoveryMode,
+  BOUNDED_RECOVERY_TABLES,
+  BOUNDED_RECOVERY_WRITER_ID,
+  type RecoveryArchiver,
+} from './bounded-recovery';
 import { executeRecovery } from './recovery-execute';
 import {
   BDL_PLAYS_URL,
@@ -792,6 +801,12 @@ let activeNightlyAdmission: StorageAdmissionDecision | null = null;
 /** Test seam. Production leaves this unset and reads the measurement table. */
 export function setNightlyRunDepsForTests(deps: NightlyAdmissionDeps | null): void {
   nightlyAdmissionDeps = deps;
+}
+
+let boundedRecoveryArchive: RecoveryArchiver | null = null;
+
+export function setBoundedRecoveryArchiveForTests(archive: RecoveryArchiver | null): void {
+  boundedRecoveryArchive = archive;
 }
 
 function emptyPipeline(denied: { storageDenied: boolean; admissionReason: string } | null = null): PipelineResult {
@@ -1598,7 +1613,7 @@ async function runPipeline(): Promise<PipelineResult> {
   }
 }
 
-async function runRecovery(event: unknown) {
+async function runRecovery(event: unknown, extras?: { grant?: unknown; archive?: RecoveryArchiver }) {
   return executeRecovery({
     event,
     env: process.env,
@@ -1612,6 +1627,306 @@ async function runRecovery(event: unknown) {
     },
     connect: () => pool.connect(),
     upserts: nightlyRecoveryUpserts,
+    grant: extras?.grant,
+    archive: extras?.archive,
+  });
+}
+
+function boundedRecoveryResponse(
+  statusCode: number,
+  body: Record<string, unknown>
+): { statusCode: number; body: string } {
+  return { statusCode, body: JSON.stringify(body) };
+}
+
+async function ledgerRecoveryHolds(): Promise<{
+  protectedBytes: number;
+  activeScoreboard: boolean;
+  activePropsController: boolean;
+  activePropsWorkers: number;
+}> {
+  const deps = nightlyDeps();
+  if (!deps.reservations?.readLedger) {
+    return { protectedBytes: 0, activeScoreboard: false, activePropsController: false, activePropsWorkers: 0 };
+  }
+  const seen = await deps.reservations.readLedger();
+  let activeScoreboard = false;
+  let activePropsController = false;
+  let activePropsWorkers = 0;
+  for (const hold of Object.values(seen.ledger.active)) {
+    if (hold.writerId === 'scoreboard-collector') activeScoreboard = true;
+    if (hold.writerId === 'player-props-controller') activePropsController = true;
+    if (hold.writerId === 'player-props-worker') activePropsWorkers += 1;
+  }
+  return {
+    protectedBytes: seen.ledger.protectedBytes,
+    activeScoreboard,
+    activePropsController,
+    activePropsWorkers,
+  };
+}
+
+async function releaseBoundedReservation(input: {
+  invocationId: string;
+  boundBytes: number;
+  intentAt: string;
+}): Promise<{ released: boolean; reason: string }> {
+  const deps = nightlyDeps();
+  if (!deps.reservations?.releaseStranded || !deps.reservations.readLedger || !deps.measureCluster) {
+    return { released: false, reason: 'reservation remains active; release evidence is not configured' };
+  }
+  const inactiveAt = new Date(Date.now() - 50).toISOString();
+  const measured = await deps.measureCluster();
+  const version = (await deps.reservations.readLedger()).version;
+  const released = await deps.reservations.releaseStranded({
+    now: new Date().toISOString(),
+    invocationId: input.invocationId,
+    writerId: BOUNDED_RECOVERY_WRITER_ID,
+    boundBytes: input.boundBytes,
+    expectedVersion: version,
+    inactiveAt,
+    confirmSessionEnded: true,
+    measurement: measured,
+    databaseSnapshotAt: input.intentAt,
+  });
+  return released.ok
+    ? { released: true, reason: 'reservation released after the uncommitted recovery stopped' }
+    : { released: false, reason: released.reason };
+}
+
+/**
+ * Dry-run plans the manifest and does not fetch. Execute admits, archives,
+ * then uses the existing recovery writer. A failed execute is not retried.
+ */
+async function runBoundedRecovery(event: unknown): Promise<{ statusCode: number; body: string }> {
+  const classified = classifyBoundedRecovery(event, process.env);
+  if (classified.action === 'invalid') {
+    return boundedRecoveryResponse(500, {
+      status: 'rejected',
+      recoveryStatus: 'rejected',
+      writesCommitted: false,
+      skippedProviderCalls: true,
+      reason: classified.reason,
+    });
+  }
+  if (classified.action === 'unauthorized') {
+    return boundedRecoveryResponse(500, {
+      status: 'rejected',
+      recoveryStatus: 'rejected',
+      writesCommitted: false,
+      skippedProviderCalls: true,
+      reason: classified.reason,
+    });
+  }
+  if (classified.action === 'dry-run') {
+    return boundedRecoveryResponse(200, {
+      status: 'dry_run',
+      recoveryStatus: 'dry_run',
+      writesCommitted: false,
+      skippedProviderCalls: true,
+      startDate: classified.plan.startDate,
+      endDate: classified.plan.endDate,
+      allowlist: classified.plan.gameIds,
+      games: classified.plan.gameIds.length,
+    });
+  }
+
+  if (!SHOULD_CALL_LIVE_API) {
+    return boundedRecoveryResponse(500, {
+      status: 'rejected',
+      recoveryStatus: 'rejected',
+      writesCommitted: false,
+      skippedProviderCalls: true,
+      reason: 'live ingestion flags do not allow provider calls',
+    });
+  }
+  if (!scheduledNormalizedStorageEnabled(process.env)) {
+    return boundedRecoveryResponse(200, {
+      status: 'storage_denied',
+      storageDenied: true,
+      writesCommitted: false,
+      skippedProviderCalls: true,
+      admissionReason: 'normalized storage flag is required',
+    });
+  }
+  if (!boundedRecoveryArchive) {
+    return boundedRecoveryResponse(500, {
+      status: 'rejected',
+      recoveryStatus: 'rejected',
+      writesCommitted: false,
+      skippedProviderCalls: true,
+      reason: 'provider archive is not configured',
+    });
+  }
+
+  const deps = nightlyDeps();
+  if (!deps.reservations || !deps.invocationId?.trim() || !deps.measureCluster) {
+    return boundedRecoveryResponse(200, {
+      status: 'storage_denied',
+      storageDenied: true,
+      writesCommitted: false,
+      skippedProviderCalls: true,
+      admissionReason: 'storage admission is not configured',
+    });
+  }
+
+  let measured: Awaited<ReturnType<NonNullable<NightlyAdmissionDeps['measureCluster']>>>;
+  try {
+    measured = await deps.measureCluster();
+  } catch {
+    return boundedRecoveryResponse(200, {
+      status: 'storage_denied',
+      storageDenied: true,
+      writesCommitted: false,
+      skippedProviderCalls: true,
+      admissionReason: 'cluster measurement failed; refusing the write',
+    });
+  }
+  if (measured.valid !== true || typeof measured.clusterBytes !== 'number') {
+    return boundedRecoveryResponse(200, {
+      status: 'storage_denied',
+      storageDenied: true,
+      writesCommitted: false,
+      skippedProviderCalls: true,
+      admissionReason: 'cluster measurement failed; refusing the write',
+    });
+  }
+
+  const holds = await ledgerRecoveryHolds();
+  const room = boundedRecoveryOperatingRoom({
+    clusterBytes: measured.clusterBytes,
+    protectedBytes: holds.protectedBytes,
+    gameCount: classified.plan.gameIds.length,
+    activeScoreboard: holds.activeScoreboard,
+    activePropsController: holds.activePropsController,
+    activePropsWorkers: holds.activePropsWorkers,
+  });
+  if (!room.ok) {
+    return boundedRecoveryResponse(200, {
+      status: 'storage_denied',
+      storageDenied: true,
+      writesCommitted: false,
+      skippedProviderCalls: true,
+      admissionReason: room.reason,
+      recoveryBoundBytes: room.recoveryBoundBytes,
+      projectedBytes: room.projectedBytes,
+    });
+  }
+  if (room.recoveryBoundBytes > CURRENT_SEASON_BOX_OPERATION_CAP_BYTES) {
+    return boundedRecoveryResponse(200, {
+      status: 'storage_denied',
+      storageDenied: true,
+      writesCommitted: false,
+      skippedProviderCalls: true,
+      admissionReason: 'recovery physical bound exceeds the 2,000,000 byte per-operation cap',
+      recoveryBoundBytes: room.recoveryBoundBytes,
+    });
+  }
+
+  const admissionNow = admissionNowAfterMeasurement(deps.now, measured.measuredAt, new Date());
+  const admission = await admitPersistentWrite({
+    writerId: BOUNDED_RECOVERY_WRITER_ID,
+    kind: 'bounded_statistical_recovery',
+    invocationId: deps.invocationId,
+    now: admissionNow,
+    measurement: measured,
+    physicalGrowthBoundBytes: room.recoveryBoundBytes,
+    tables: BOUNDED_RECOVERY_TABLES,
+    reservations: deps.reservations,
+    payload: { estimatedPayloadBytes: room.recoveryBoundBytes },
+  });
+  if (!admission.allowed || admission.alreadySettled) {
+    return boundedRecoveryResponse(200, {
+      status: 'storage_denied',
+      storageDenied: true,
+      writesCommitted: false,
+      skippedProviderCalls: true,
+      admissionReason: admission.reason,
+    });
+  }
+
+  const grant = issueBoundedRecoveryGrant(classified.plan);
+  let result: Awaited<ReturnType<typeof runRecovery>>;
+  try {
+    result = await runRecovery(event, { grant, archive: boundedRecoveryArchive });
+  } catch (error) {
+    const released = await releaseBoundedReservation({
+      invocationId: deps.invocationId,
+      boundBytes: room.recoveryBoundBytes,
+      intentAt: measured.databaseObservedAt ?? measured.measuredAt ?? admissionNow,
+    });
+    return boundedRecoveryResponse(500, {
+      status: 'error',
+      recoveryStatus: 'rejected',
+      writesCommitted: false,
+      skippedProviderCalls: false,
+      reason: error instanceof Error ? error.message : 'recovery failed',
+      reservationReleased: released.released,
+      reservationReason: released.reason,
+    });
+  }
+
+  if (result.writesCommitted !== true) {
+    const released = await releaseBoundedReservation({
+      invocationId: deps.invocationId,
+      boundBytes: room.recoveryBoundBytes,
+      intentAt: measured.databaseObservedAt ?? measured.measuredAt ?? admissionNow,
+    });
+    return boundedRecoveryResponse(500, {
+      status: 'rejected',
+      ...result,
+      reservationReleased: released.released,
+      reservationReason: released.reason,
+    });
+  }
+
+  let after: Awaited<ReturnType<NonNullable<NightlyAdmissionDeps['measureCluster']>>>;
+  try {
+    after = await deps.measureCluster();
+  } catch {
+    return boundedRecoveryResponse(500, {
+      status: 'storage_denied',
+      storageDenied: true,
+      writesCommitted: true,
+      admissionReason: 'post-write cluster measurement failed',
+      ...result,
+    });
+  }
+  const beforeMs = Date.parse(measured.databaseObservedAt ?? '');
+  const afterMs = Date.parse(after.databaseObservedAt ?? '');
+  if (
+    after.valid !== true ||
+    typeof after.clusterBytes !== 'number' ||
+    !Number.isFinite(beforeMs) ||
+    !Number.isFinite(afterMs) ||
+    afterMs <= beforeMs
+  ) {
+    return boundedRecoveryResponse(500, {
+      status: 'storage_denied',
+      storageDenied: true,
+      writesCommitted: true,
+      admissionReason: 'post-write cluster measurement is missing or not fresh',
+      ...result,
+    });
+  }
+  const verdict = observedGrowthVerdict(measured.clusterBytes, after.clusterBytes, room.recoveryBoundBytes);
+  if (!verdict.ok) {
+    return boundedRecoveryResponse(500, {
+      status: 'storage_denied',
+      storageDenied: true,
+      writesCommitted: true,
+      admissionReason: verdict.reason,
+      ...result,
+    });
+  }
+  await admission.settle({ databaseObservedAt: after.databaseObservedAt });
+  return boundedRecoveryResponse(200, {
+    status: 'success',
+    ...result,
+    reservationSettled: true,
+    grewBytes: verdict.grewBytes,
+    clusterBytesBefore: measured.clusterBytes,
+    clusterBytesAfter: after.clusterBytes,
   });
 }
 
@@ -1633,6 +1948,9 @@ export async function handler(
   if (!injectedAdmission) nightlyAdmissionDeps = wireProductionNightly(process.env, context);
 
   try {
+    if (recoveryMode(event) != null) {
+      return await runBoundedRecovery(event);
+    }
     if (nightlyAdmissionDeps?.productionAdmission && isExplicitRecoveryEvent(event)) {
       return {
         statusCode: 200,
