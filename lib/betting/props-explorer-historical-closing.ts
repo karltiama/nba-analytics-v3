@@ -46,7 +46,9 @@ export type HistoricalUnavailableReason =
   | 'corrupt'
   | 'conflict'
   | 'denied'
-  | 'unavailable';
+  | 'unavailable'
+  | 'stale'
+  | 'expired';
 
 export type HistoricalUnavailableGame = {
   gameId: string;

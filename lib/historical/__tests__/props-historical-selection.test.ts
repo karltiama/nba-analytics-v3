@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 vi.hoisted(() => {
+  process.env.DATABASE_CREDENTIAL_MODE ??= 'legacy';
   process.env.SUPABASE_DB_URL ??= 'postgres://invalid:invalid@127.0.0.1:1/none';
 });
 import { getPlayerPropsForExplorer } from '@/lib/betting/props-explorer-serving';

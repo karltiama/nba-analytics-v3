@@ -672,6 +672,34 @@ function teamAbbr(value: string | null | undefined): string | null {
   return text ? text : null;
 }
 
+function emptyHistoricalExplorer(
+  input: GetPlayerPropsForExplorerInput,
+  reason: HistoricalUnavailableGame['reason'],
+  selectedGame?: SelectedExplorerGame | null,
+) {
+  const gameId = selectedGame?.gameId || (input.gameId ?? '').trim();
+  return {
+    rows: [] as PropsExplorerRow[],
+    totalMatching: 0,
+    marketContext: 'historical' as const,
+    sourceTable: 's3.props_source_restoration' as const,
+    lineLabel: 'Historical closing line',
+    dateEt: input.dateEt,
+    evSelectedTrack: resolveEvTrack(),
+    calibrationVersion: null,
+    evFetchCap: null,
+    sort: input.sort ?? 'snapshot_at',
+    selectedGame: selectedGame ?? { gameId, awayAbbr: null, homeAbbr: null, found: false },
+    priceScope: 'market' as const,
+    unavailableGames: [{ gameId, reason }],
+  };
+}
+
+function liveCurrentRequest(input: GetPlayerPropsForExplorerInput, todayEt: string): boolean {
+  return currentPropsSource() === 's3'
+    && resolvePropsMarketContext({ dateEt: input.dateEt, todayEt }) === 'live';
+}
+
 export async function getPlayerPropsForExplorer(
   input: GetPlayerPropsForExplorerInput
 ): Promise<{
@@ -703,42 +731,20 @@ export async function getPlayerPropsForExplorer(
     const { serveFinalizedHistorical } = await import('@/lib/historical/props-finalized-serving');
     const { serveHistoricalRestoration } = await import('@/lib/historical/props-restoration-product');
     const gameId = (input.gameId ?? '').trim();
+    const contextNow = input.now ?? new Date();
+    const contextToday = input.todayEt ?? etCalendarDate(contextNow);
+    const currentRequest = liveCurrentRequest(input, contextToday);
     if (!input.restorationStore) {
-      return {
-        rows: [],
-        totalMatching: 0,
-        marketContext: 'historical',
-        sourceTable: 's3.props_source_restoration',
-        lineLabel: 'Historical closing line',
-        dateEt: input.dateEt,
-        evSelectedTrack: resolveEvTrack(),
-        calibrationVersion: null,
-        evFetchCap: null,
-        sort: input.sort ?? 'snapshot_at',
-        selectedGame: { gameId, awayAbbr: null, homeAbbr: null, found: false },
-        priceScope: 'market',
-        unavailableGames: [{ gameId, reason: 'unconfigured' }],
-      };
+      if (!currentRequest) return emptyHistoricalExplorer(input, 'unconfigured');
+    } else {
+      const population = await selectHistoricalPopulation(input.restorationStore, gameId);
+      if (population === 'restoration') return serveHistoricalRestoration(input);
+      if (population === 'finalized') return serveFinalizedHistorical({ ...input, store: input.restorationStore });
+      if (!(population === 'missing' && currentRequest)) {
+        const reason = population === 'missing' ? 'missing' : population === 'denied' ? 'denied' : population === 'conflict' ? 'conflict' : 'corrupt';
+        return emptyHistoricalExplorer(input, reason);
+      }
     }
-    const population = await selectHistoricalPopulation(input.restorationStore, gameId);
-    if (population === 'restoration') return serveHistoricalRestoration(input);
-    if (population === 'finalized') return serveFinalizedHistorical({ ...input, store: input.restorationStore });
-    const reason = population === 'missing' ? 'missing' : population === 'denied' ? 'denied' : population === 'conflict' ? 'conflict' : 'corrupt';
-    return {
-      rows: [],
-      totalMatching: 0,
-      marketContext: 'historical',
-      sourceTable: 's3.props_source_restoration',
-      lineLabel: 'Historical closing line',
-      dateEt: input.dateEt,
-      evSelectedTrack: resolveEvTrack(),
-      calibrationVersion: null,
-      evFetchCap: null,
-      sort: input.sort ?? 'snapshot_at',
-      selectedGame: { gameId, awayAbbr: null, homeAbbr: null, found: false },
-      priceScope: 'market',
-      unavailableGames: [{ gameId, reason }],
-    };
   }
   if (historicalPropsSource() === 's3_finalized') {
     const { serveFinalizedHistorical } = await import('@/lib/historical/props-finalized-serving');
@@ -773,21 +779,46 @@ export async function getPlayerPropsForExplorer(
   let selectedGame: SelectedExplorerGame | null = null;
 
   if (gameId) {
-    const game = await queryOne<{
+    type GameRow = {
       start_time: string | Date | null;
       away_abbr: string | null;
       home_abbr: string | null;
-    }>(
-      `SELECT g.start_time,
-              t_away.abbreviation AS away_abbr,
-              t_home.abbreviation AS home_abbr
-       FROM analytics.games g
-       LEFT JOIN analytics.teams t_away ON t_away.team_id = g.away_team_id
-       LEFT JOIN analytics.teams t_home ON t_home.team_id = g.home_team_id
-       WHERE g.game_id = $1`,
-      [gameId]
-    );
+    };
+    const currentRequest = liveCurrentRequest({ ...input, dateEt }, todayEt);
+    let game: GameRow | null = null;
+    try {
+      game = await queryOne<GameRow>(
+        `SELECT g.start_time,
+                t_away.abbreviation AS away_abbr,
+                t_home.abbreviation AS home_abbr
+         FROM analytics.games g
+         LEFT JOIN analytics.teams t_away ON t_away.team_id = g.away_team_id
+         LEFT JOIN analytics.teams t_home ON t_home.team_id = g.home_team_id
+         WHERE g.game_id = $1`,
+        [gameId]
+      );
+    } catch (error) {
+      if (!currentRequest) throw error;
+      return serveLivePropsFromCurrentBoard({
+        ...input,
+        dateEt,
+        now,
+        gameId,
+        selectedGame: { gameId, awayAbbr: null, homeAbbr: null, found: false },
+        gameStart: null,
+      });
+    }
     if (!game) {
+      if (currentRequest) {
+        return serveLivePropsFromCurrentBoard({
+          ...input,
+          dateEt,
+          now,
+          gameId,
+          selectedGame: { gameId, awayAbbr: null, homeAbbr: null, found: false },
+          gameStart: null,
+        });
+      }
       const marketContext = resolvePropsMarketContext({ dateEt, todayEt });
       const sortRaw = (input.sort || 'snapshot_at').toLowerCase();
       return {
@@ -818,6 +849,13 @@ export async function getPlayerPropsForExplorer(
   }
 
   const marketContext = resolvePropsMarketContext({ dateEt, todayEt });
+  if (marketContext === 'historical' && historicalPropsSource() === 's3_historical') {
+    return emptyHistoricalExplorer(
+      { ...input, dateEt },
+      input.restorationStore ? 'missing' : 'unconfigured',
+      selectedGame,
+    );
+  }
   if (marketContext === 'live' && currentPropsSource() === 's3') {
     return serveLivePropsFromCurrentBoard({
       ...input,

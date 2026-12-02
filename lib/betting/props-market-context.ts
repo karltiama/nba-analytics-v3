@@ -53,6 +53,9 @@ export const PREGAME_LINE_LABEL = 'Pregame line';
 /** Newest stored price for a game that has not tipped. Not a live board. */
 export const LATEST_OBSERVED_LINE_LABEL = 'Latest observed line';
 
+/** Stored price older than the current-board freshness window. Not an actionable offer. */
+export const STALE_OBSERVED_LINE_LABEL = 'Stale observed line';
+
 export function gameHasStarted(
   gameStartTime: string | Date | null | undefined,
   now: Date
