@@ -184,6 +184,8 @@ export async function runAcquisitionRetentionEntry(input: {
   overlap?: boolean;
   cursor?: RetentionCursor | null;
   wrapped?: boolean;
+  scanQueries?: number;
+  scanQueryMs?: number;
 }> {
   const env = input.env ?? process.env;
   const mode = acquisitionRetentionMode(env);
@@ -226,6 +228,7 @@ export async function runAcquisitionRetentionEntry(input: {
       env,
       cursor: lease?.cursor ?? null,
       deadlineAt: Date.now() + ACQUISITION_RETENTION_DEADLINE_MS,
+      leaseToken: lease?.token ?? null,
     });
     if (lease && input.cursorStore) await input.cursorStore.commit(lease.token, report.wrapped ? null : report.cursor);
     return {
@@ -241,6 +244,8 @@ export async function runAcquisitionRetentionEntry(input: {
       cursor: report.cursor,
       wrapped: report.wrapped,
       stopReason: report.stopReason ?? undefined,
+      scanQueries: report.scanQueries,
+      scanQueryMs: report.scanQueryMs,
     };
   } finally {
     if (lease && input.cursorStore) await input.cursorStore.release(lease.token);

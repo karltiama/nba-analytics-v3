@@ -33,7 +33,7 @@ export type RetentionCursorLease = {
 
 export interface RetentionCursorStore {
   claim(now: Date, owner: string): Promise<RetentionCursorLease | null>;
-  commit(token: string, cursor: RetentionCursor | null): Promise<void>;
+  commit(token: string, cursor: RetentionCursor | null, now?: Date): Promise<void>;
   release(token: string): Promise<void>;
 }
 
@@ -41,18 +41,20 @@ export class MemoryRetentionCursorStore implements RetentionCursorStore {
   private cursor: RetentionCursor | null = null;
   private token: string | null = null;
   private until = 0;
+  private clock = 0;
   private sequence = 0;
 
   async claim(now: Date, owner: string): Promise<RetentionCursorLease | null> {
     if (this.token && this.until > now.getTime()) return null;
     this.sequence += 1;
     this.token = `${owner}:${this.sequence}`;
-    this.until = now.getTime() + ACQUISITION_CURSOR_LEASE_MS;
+    this.clock = now.getTime();
+    this.until = this.clock + ACQUISITION_CURSOR_LEASE_MS;
     return { token: this.token, cursor: this.cursor ? { ...this.cursor } : null };
   }
 
-  async commit(token: string, cursor: RetentionCursor | null): Promise<void> {
-    if (token !== this.token) throw new Error('retention cursor lease does not match');
+  async commit(token: string, cursor: RetentionCursor | null, now: Date = new Date(this.clock)): Promise<void> {
+    if (token !== this.token || this.until <= now.getTime()) throw new Error('retention cursor lease does not match');
     this.cursor = cursor ? { ...cursor } : null;
   }
 
