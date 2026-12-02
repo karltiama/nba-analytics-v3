@@ -40,6 +40,8 @@ context_prospective_enable_schedule = false
 #   CONTEXT_PROSPECTIVE_WINDOW_OPENED_AT = "2026-09-18T16:05:48Z"
 # }
 # Display-only scoreboard (infra/scoreboard.tf). Created-but-frozen first; activation is a separate approval.
+# scoreboard_lambda_env.SUPABASE_DB_URL must be the court_context_ingestion login.
+# The shared lambda_env URL is not the scoreboard database identity.
 scoreboard_create = false
 scoreboard_enable_schedule = false
 

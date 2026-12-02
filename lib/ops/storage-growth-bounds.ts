@@ -28,8 +28,12 @@ export const LEDGER_MAX_TIMESTAMP = 40;
 export const SCOREBOARD_MAX_SEASON_TYPES = 2;
 export const SCOREBOARD_MAX_PAGES = 3;
 export const SCOREBOARD_MAX_GAMES_PER_PAGE = 100;
-/** Fetched pages plus stored games in the three-day window whose polling state changes. */
-export const SCOREBOARD_MAX_GAMES_PER_SEASON_TYPE = 400;
+/** Thirty teams play at most once on a date, so a date has at most 15 games. */
+export const SCOREBOARD_MAX_GAMES_PER_DATE = 15;
+/** The collector queries yesterday, today, and tomorrow. A wider window is not admitted. */
+export const SCOREBOARD_MAX_DATES = 3;
+/** One season type in that window. A 46th game refuses the season type before any write. */
+export const SCOREBOARD_MAX_GAMES_PER_SEASON_TYPE = SCOREBOARD_MAX_GAMES_PER_DATE * SCOREBOARD_MAX_DATES;
 export const SCOREBOARD_MAX_PLAYERS_PER_GAME = 60;
 export const SCOREBOARD_MAX_ODDS_PAGES = 3;
 export const SCOREBOARD_MAX_ODDS_ROWS = SCOREBOARD_MAX_ODDS_PAGES * SCOREBOARD_MAX_GAMES_PER_PAGE;
@@ -139,11 +143,18 @@ export function conservativePhysicalBound(measuredWorstBytes: number, relationCo
 }
 
 /**
- * Worst committed cluster-size delta on disposable PostgreSQL 17, and the heap and
- * index relations that delta can allocate a page in. The reservation bound is
- * computed from those two. storage-growth-s2b.test.ts fails if a fresh run disagrees.
+ * Worst committed database-size delta for one admitted scoreboard invocation on
+ * PostgreSQL 17.12, measured 2026-12-02 on the isolated loopback cluster.
+ * The write was the second new slate: both season types at 45 games, 60 players,
+ * 44 ledger rows, and 300 odds rows, after one slate was already stored.
+ * That step allocated 3,784,704 bytes (heap 2,170,880, indexes 1,613,824, TOAST 0).
+ * One identical rewrite of a slate allocated 2,801,664. A rolled-back insert allocated
+ * 16,384. Five rewrites allocated 10,100,736 and are five invocations, not one.
+ * The retired 800-game insert allocated 31,793,152 and is refused before any write.
+ * The bound doubles this step and rounds up to an 8 KiB page. WAL is not included.
+ * storage-growth-s2b.test.ts fails if a fresh run of this slate disagrees.
  */
-export const SCOREBOARD_MEASURED_WORST_BYTES = 14_589_952;
+export const SCOREBOARD_MEASURED_WORST_BYTES = 3_784_704;
 export const SCOREBOARD_MEASURED_RELATION_COUNT = 18;
 export const SCOREBOARD_PHYSICAL_GROWTH_BOUND_BYTES = conservativePhysicalBound(
   SCOREBOARD_MEASURED_WORST_BYTES,

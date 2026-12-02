@@ -33,6 +33,7 @@ import {
 import { SCOREBOARD_CACHE_CONTROL, serveScoreboard } from '@/lib/scoreboard/serve';
 import { createMemoryScoreboardStore, createPgScoreboardStore } from '@/lib/scoreboard/store';
 import { mergeTodaysGames } from '@/lib/scoreboard/slate-merge';
+import { SCOREBOARD_MAX_GAMES_PER_SEASON_TYPE } from '@/lib/ops/storage-growth-bounds';
 
 const ROOT = path.resolve(__dirname, '../../..');
 const TIP = '2026-10-10T00:00:00.000Z';
@@ -488,6 +489,25 @@ describe('collector cycle (fake fetch, memory store)', () => {
     const r = await runScoreboardCycle({ env: LIVE_ENV, store, fetch: f.fetch, now: at(-60 * MIN) });
     expect([...store.games.keys()]).toEqual(['5001']);
     expect(r.seasonTypes[0].rejected.map((x) => x.gameId)).toEqual(['5002', '5003']);
+  });
+
+  it('stores a full three-day slate and writes nothing when one extra game arrives', async () => {
+    const games = (count: number) =>
+      Array.from({ length: count }, (_, i) => bdlGame({ id: 8000 + i, home_team: { id: 5, abbreviation: 'CHI', full_name: 'Chicago Bulls' }, visitor_team: { id: 15, abbreviation: 'MEM', full_name: 'Memphis Grizzlies' } }));
+    const accepted = createMemoryScoreboardStore();
+    const acceptedFetch = fakeFetchers({ games: () => games(SCOREBOARD_MAX_GAMES_PER_SEASON_TYPE), box: () => [] });
+    const ok = await runScoreboardCycle({ env: LIVE_ENV, store: accepted, fetch: acceptedFetch.fetch, now: at(-60 * MIN) });
+    expect(ok.status).toBe('success');
+    expect(accepted.games.size).toBe(SCOREBOARD_MAX_GAMES_PER_SEASON_TYPE);
+
+    const refused = createMemoryScoreboardStore();
+    const refusedFetch = fakeFetchers({ games: () => games(SCOREBOARD_MAX_GAMES_PER_SEASON_TYPE + 1), box: () => [] });
+    const failed = await runScoreboardCycle({ env: LIVE_ENV, store: refused, fetch: refusedFetch.fetch, now: at(-60 * MIN) });
+    expect(failed.status).toBe('failed');
+    expect(failed.reason).toMatch(/physical envelope/);
+    expect(refused.games.size).toBe(0);
+    expect(refused.lines.size).toBe(0);
+    expect(refused.gamesRequests.size).toBe(0);
   });
 
   it('fails the cycle and writes nothing when a required game exceeds the envelope', async () => {
