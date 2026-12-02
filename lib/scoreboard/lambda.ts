@@ -281,7 +281,17 @@ export async function runLambdaScoreboard(deps: ScoreboardLambdaDeps = {}): Prom
         let ledger = deps.ledger;
         if (!ledger) {
           const { createPgAcqLedgerWriter } = await import('@/lib/acquisition/ledger-pg');
-          ledger = createPgAcqLedgerWriter((client ?? pool)!);
+          const sql = (client ?? pool)!;
+          ledger = createPgAcqLedgerWriter({
+            query: async (text, params) => {
+              const result = await sql.query(text, params);
+              const rowCount =
+                result != null && typeof result === 'object' && 'rowCount' in result
+                  ? result.rowCount ?? null
+                  : null;
+              return { rowCount };
+            },
+          });
         }
         ledger = guardAcqLedger(ledger);
         let archiveStore = deps.archiveStore;

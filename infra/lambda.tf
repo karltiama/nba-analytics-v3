@@ -493,11 +493,33 @@ resource "aws_lambda_function" "player_props_controller" {
       {
         SUPABASE_DB_URL        = lookup(var.player_props_lambda_env, "SUPABASE_DB_URL", lookup(var.player_props_controller_env, "SUPABASE_DB_URL", ""))
         BALLDONTLIE_API_KEY    = lookup(var.player_props_lambda_env, "BALLDONTLIE_API_KEY", lookup(var.player_props_controller_env, "BALLDONTLIE_API_KEY", ""))
-        PLAYER_PROPS_QUEUE_URL = aws_sqs_queue.player_props_game_queue.id
-        PREFERRED_VENDOR       = lookup(var.player_props_lambda_env, "PREFERRED_VENDOR", "draftkings")
+        PLAYER_PROPS_QUEUE_URL    = aws_sqs_queue.player_props_game_queue.id
+        PREFERRED_VENDOR          = lookup(var.player_props_lambda_env, "PREFERRED_VENDOR", "draftkings")
+        STORAGE_RESERVATION_TABLE = aws_dynamodb_table.storage_admission.name
       }
     )
   }
+}
+
+# Same ledger as the worker. GetItem and conditional UpdateItem only.
+resource "aws_iam_role_policy" "player_props_controller_storage_admission" {
+  name = "${var.player_props_controller_function_name}-storage-admission"
+  role = aws_iam_role.lambda_player_props_controller_execution.id
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid    = "PropsControllerReservationLedger"
+        Effect = "Allow"
+        Action = [
+          "dynamodb:GetItem",
+          "dynamodb:UpdateItem"
+        ]
+        Resource = aws_dynamodb_table.storage_admission.arn
+      }
+    ]
+  })
 }
 
 resource "aws_scheduler_schedule" "player_props_crons" {

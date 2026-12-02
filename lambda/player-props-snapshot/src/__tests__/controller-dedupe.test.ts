@@ -17,8 +17,26 @@ const mocks = vi.hoisted(() => {
     targets: [] as Array<{ gameId: string; bdlGameId: number; startTime?: string | null }>,
     send: null as unknown as (cmd: { input: { Entries: Array<{ Id: string; MessageBody: string }> } }) => Promise<unknown>,
     metrics: [] as Record<string, number>[],
+    settled: 0,
+    admitMode: 'current_only' as 'current_only' | 'halt',
+    admitReason: 'reserved',
   };
 });
+
+vi.mock('../../storage-gate', () => ({
+  admitPropsControllerInvocation: async () => ({
+    mode: mocks.admitMode,
+    reason: mocks.admitReason,
+    pressure: mocks.admitMode === 'current_only' ? 'ok' : 'warning',
+    boundBytes: 114688,
+    settle: async () => {
+      mocks.settled += 1;
+    },
+  }),
+  measurePropsCluster: async () => {
+    throw new Error('controller tests do not measure the cluster');
+  },
+}));
 
 vi.mock('@aws-sdk/client-sqs', () => ({
   SQSClient: class {
@@ -114,6 +132,9 @@ describe('player-props controller idempotency (mocked SQS + DB, no network)', ()
     mocks.targets = [{ gameId: '101', bdlGameId: 101 }];
     sent = [];
     mocks.metrics = [];
+    mocks.settled = 0;
+    mocks.admitMode = 'current_only';
+    mocks.admitReason = 'reserved';
     mocks.send = async (cmd) => {
       sent.push(cmd);
       return { Successful: cmd.input.Entries.map((e) => ({ Id: e.Id })), Failed: [] };
@@ -221,8 +242,24 @@ describe('player-props controller idempotency (mocked SQS + DB, no network)', ()
     expect(result.queuedGames).toBe(1);
     expect(queuedGameIds(sent)).toEqual(['102']);
     expect(db.runs.map((r) => r.game_id)).toEqual(['102']);
+    expect(mocks.settled).toBe(1);
     const body = JSON.parse(sent[0].input.Entries[0].MessageBody);
     expect(body).toMatchObject({ gameId: '102', bdlGameId: 102, universe: 'near_tip' });
+  });
+
+  it('does not claim when controller admission refuses', async () => {
+    mocks.admitMode = 'halt';
+    mocks.admitReason = 'operating target leaves no room for the controller write';
+    const { handler } = await import('../../controller');
+    const result = JSON.parse((await handler({ universe: 'broad', gameId: '101' })).body);
+    expect(result).toMatchObject({
+      skipped: true,
+      reason: 'operating target leaves no room for the controller write',
+      queuedGames: 0,
+    });
+    expect(sent).toHaveLength(0);
+    expect(db.runs).toHaveLength(0);
+    expect(mocks.settled).toBe(0);
   });
 
   it('rejects a past or unknown game id and a non-canonical id without claiming', async () => {
