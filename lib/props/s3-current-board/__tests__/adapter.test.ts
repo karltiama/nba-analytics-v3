@@ -307,6 +307,100 @@ describe('F39C current board adapter', () => {
     expect(mockQuery).not.toHaveBeenCalled();
   });
 
+  it('calculates movement from the one previous archive and leaves an unchanged market unlabeled', async () => {
+    process.env.CURRENT_PROPS_SOURCE = 's3';
+    const store = new InMemoryPrototypeStore();
+    const gets: string[] = [];
+    const original = store.get.bind(store);
+    store.get = async (key: string) => {
+      gets.push(key);
+      return original(key);
+    };
+    await publishGame(store, 501, 2, [row(501, 11, '18.5', -110, -110), row(501, 10, '22.5', -115, -105)]);
+    await publishGame(store, 501, 4, [row(501, 11, '18.5', -140, -110)], '2026-11-23T22:04:00.000Z');
+    mockQueryOne.mockResolvedValue({ start_time: TIP, away_abbr: 'BOS', home_abbr: 'NYK' });
+    mockQuery.mockImplementation(async (sql: string) => {
+      if (/player_props_current|player_prop_snapshots|player_prop_game_runs/i.test(sql)) throw new Error('postgres props read');
+      return [];
+    });
+
+    gets.length = 0;
+    const moved = await getPlayerPropsForExplorer({
+      dateEt: GAME_DATE,
+      todayEt: GAME_DATE,
+      gameId: '501',
+      now: NOW,
+      limit: 100,
+      offset: 0,
+      store,
+    });
+    const over = moved.rows.find((item) => item.side === 'over');
+    expect(moved.rows.some((item) => item.playerId === 10)).toBe(false);
+    expect(over?.movementAvailability).toBe('odds_changed');
+    expect(over?.movement).toEqual(expect.objectContaining({
+      direction: 'toward',
+      openOddsAmerican: -110,
+      mainLineOpen: 18.5,
+      mainLineNow: 18.5,
+    }));
+    expect(over?.paperBetAllowed).toBe(true);
+    expect(gets.filter((key) => key.includes('pull=2') && key.endsWith('.json.gz'))).toHaveLength(1);
+    expect(gets.filter((key) => key.includes('pull=4') && key.endsWith('.json.gz'))).toHaveLength(1);
+    expect(gets.some((key) => key.endsWith('/'))).toBe(false);
+
+    const unchangedStore = new InMemoryPrototypeStore();
+    await publishGame(unchangedStore, 501, 2, [row(501, 11, '18.5', -110, -110)]);
+    await publishGame(unchangedStore, 501, 4, [row(501, 11, '18.5', -110, -110)], '2026-11-23T22:04:00.000Z');
+    const unchanged = await getPlayerPropsForExplorer({
+      dateEt: GAME_DATE,
+      todayEt: GAME_DATE,
+      gameId: '501',
+      now: NOW,
+      limit: 100,
+      offset: 0,
+      store: unchangedStore,
+    });
+    expect(unchanged.rows.every((item) => item.movementAvailability === 'flat' && item.movement?.direction === 'flat')).toBe(true);
+
+    const quiet = new InMemoryPrototypeStore();
+    const quietGets: string[] = [];
+    const quietOriginal = quiet.get.bind(quiet);
+    quiet.get = async (key: string) => {
+      quietGets.push(key);
+      return quietOriginal(key);
+    };
+    await publishGame(quiet, 501, 2, [row(501, 11, '18.5', -110, -110)]);
+    await publishGame(quiet, 501, 4, [row(501, 11, '18.5', -140, -110)], '2026-11-23T22:04:00.000Z');
+    quietGets.length = 0;
+    const board = await readCurrentBoard({ store: quiet, gameId: '501', now: NOW.toISOString(), includeStale: true });
+    expect(board.available).toBe(true);
+    if (board.available) expect(board.previous).toBeUndefined();
+    expect(quietGets.some((key) => key.includes('pull=2'))).toBe(false);
+
+    const movedLine = new InMemoryPrototypeStore();
+    await publishGame(movedLine, 501, 2, [row(501, 11, '18.5', -110, -110)]);
+    await publishGame(movedLine, 501, 4, [row(501, 11, '19.5', -110, -110)], '2026-11-23T22:04:00.000Z');
+    const line = await getPlayerPropsForExplorer({
+      dateEt: GAME_DATE,
+      todayEt: GAME_DATE,
+      gameId: '501',
+      now: NOW,
+      limit: 100,
+      offset: 0,
+      store: movedLine,
+    });
+    expect(line.rows.find((item) => item.side === 'over')).toEqual(expect.objectContaining({
+      movementAvailability: 'line_changed',
+      lineValue: 19.5,
+    }));
+    expect(line.rows.find((item) => item.lineValue === 18.5)).toBeUndefined();
+
+    const quick = fs.readFileSync(path.join(process.cwd(), 'lib/quick-builds/current-board.ts'), 'utf8');
+    const parlay = fs.readFileSync(path.join(process.cwd(), 'lib/parlay/s3-current-quotes.ts'), 'utf8');
+    expect(quick).not.toContain('includePrevious');
+    expect(parlay).not.toContain('includePrevious');
+  });
+
   it('leaves the PostgreSQL reader in place when the flag is unset and records no market writes', async () => {
     expect(currentPropsSource()).toBe('postgres');
     expect(currentPropsSource({ CURRENT_PROPS_SOURCE: 's3' })).toBe('s3');

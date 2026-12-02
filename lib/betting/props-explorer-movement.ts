@@ -1,6 +1,7 @@
 /**
- * Line and price movement for a Props Explorer row, from the stored snapshot history
- * (raw.player_prop_snapshots_v2). Client-safe (no db).
+ * Line and price movement for a Props Explorer row. Client-safe (no db).
+ * The relational path uses raw.player_prop_snapshots_v2. The current board path passes
+ * the current archive plus the single previous archive named by the current pointer.
  *
  * Two views:
  * - This exact line at this book: price when first seen vs now.
@@ -149,6 +150,21 @@ function fmtOdds(n: number | null): string {
  * Short label under the odds: the main-line move when there is one, else this line's price move.
  * "Line 20.5 → 19.5", "Opened −118", or null when nothing moved.
  */
+export type CurrentMovementAvailability = 'unavailable' | 'insufficient' | 'flat' | 'odds_changed' | 'line_changed';
+
+/** Classify two current-board observations. A flat result keeps the movement object. */
+export function classifyCurrentMovement(movement: PropsExplorerMovement | null): {
+  movement: PropsExplorerMovement | null;
+  movementAvailability: Exclude<CurrentMovementAvailability, 'unavailable'>;
+} {
+  if (!movement) return { movement: null, movementAvailability: 'insufficient' };
+  if (movement.mainLineOpen != null && movement.mainLineNow != null && movement.mainLineOpen !== movement.mainLineNow) {
+    return { movement, movementAvailability: 'line_changed' };
+  }
+  if (movement.direction === 'flat') return { movement, movementAvailability: 'flat' };
+  return { movement, movementAvailability: 'odds_changed' };
+}
+
 export function movementLabel(m: PropsExplorerMovement | null | undefined): string | null {
   if (!m) return null;
   if (m.mainLineOpen != null && m.mainLineNow != null && m.mainLineOpen !== m.mainLineNow) {
