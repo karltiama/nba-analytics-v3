@@ -217,6 +217,8 @@ describe('confirmed analytics finals on the scoreboard response', () => {
     );
     expect(calls).toEqual([[CONFIRMED_FINALS_FOR_DATE_SQL, ['2026-11-29']]]);
     expect(CONFIRMED_FINALS_FOR_DATE_SQL).not.toMatch(/game_id\s*=\s*\$/);
+    expect(CONFIRMED_FINALS_FOR_DATE_SQL).toMatch(/analytics\.teams/);
+    expect(CONFIRMED_FINALS_FOR_DATE_SQL).not.toMatch(/raw\.teams/);
     expect(finals).toHaveLength(1);
     expect(confirmedFinalFromRow({ game_id: '1' })).toBeNull();
   });

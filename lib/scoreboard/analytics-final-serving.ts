@@ -37,8 +37,8 @@ select g.game_id::text as game_id,
        g.home_score::int as home_score,
        g.away_score::int as away_score
   from analytics.games g
-  left join raw.teams ht on ht.id::text = g.home_team_id::text
-  left join raw.teams vt on vt.id::text = g.away_team_id::text
+  left join analytics.teams ht on ht.team_id::text = g.home_team_id::text
+  left join analytics.teams vt on vt.team_id::text = g.away_team_id::text
  where g.status = 'Final'
    and (g.start_time at time zone 'America/New_York')::date = $1::date
 `;
