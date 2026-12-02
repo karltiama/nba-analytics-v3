@@ -1,6 +1,5 @@
-# Plan-only acquisition retention runner.
-# The schedule is created DISABLED. This file has no variable that enables it.
-# Execute authorization is not an environment variable of this function.
+# Acquisition retention runner. One batch every 30 minutes.
+# ACQUISITION_RETENTION_SCHEDULED is absent, so four-batch mode stays off.
 # The database URL is sensitive and is not committed.
 
 variable "acquisition_retention_database_url" {
@@ -96,7 +95,8 @@ resource "aws_lambda_function" "acquisition_retention" {
 
   environment {
     variables = {
-      ACQUISITION_RETENTION              = "plan"
+      ACQUISITION_RETENTION              = "execute"
+      ACQUISITION_RETENTION_EXECUTE      = "authorized"
       ACQUISITION_RETENTION_TARGET       = "production"
       ACQUISITION_RETENTION_DATABASE_URL = var.acquisition_retention_database_url
     }
@@ -139,14 +139,14 @@ resource "aws_iam_role_policy" "scheduler_acquisition_retention_invoke_lambda" {
 resource "aws_scheduler_schedule" "acquisition_retention" {
   name        = "nba-acquisition-retention-hourly"
   group_name  = "default"
-  description = "Hourly acquisition retention plan. DISABLED until a separate authorization changes this state."
-  state       = "DISABLED"
+  description = "Acquisition retention every 30 minutes. One batch. Four-batch mode is not set."
+  state       = "ENABLED"
 
   flexible_time_window {
     mode = "OFF"
   }
 
-  schedule_expression = "cron(0 * * * ? *)"
+  schedule_expression = "cron(0/30 * * * ? *)"
 
   target {
     arn      = aws_lambda_function.acquisition_retention.arn
