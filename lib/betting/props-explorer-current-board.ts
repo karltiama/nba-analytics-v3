@@ -1,6 +1,7 @@
 import { query } from '@/lib/db';
 import { noVigProbability } from '@/lib/betting/market-probability';
 import { isActivePaperBetAllowed, LATEST_OBSERVED_LINE_LABEL, STALE_OBSERVED_LINE_LABEL } from '@/lib/betting/props-market-context';
+import { classifyCurrentMovement, computeMovement, type CurrentMovementAvailability, type MovementObservation, type PropsExplorerMovement } from '@/lib/betting/props-explorer-movement';
 import type { HistoricalUnavailableGame } from '@/lib/betting/props-explorer-historical-closing';
 import { priceScopeForBooks, type GetPlayerPropsForExplorerInput, type PropsExplorerBestPrice, type PropsExplorerRow, type SelectedExplorerGame } from '@/lib/betting/props-explorer-serving';
 import {
@@ -67,6 +68,41 @@ function sameQuote(left: ListedRow, right: ListedRow): boolean {
     && left.row.marketType.toLowerCase() === right.row.marketType.toLowerCase()
     && left.row.side.toLowerCase() === right.row.side.toLowerCase()
     && left.row.line === right.row.line;
+}
+
+function movementFor(entry: ListedRow): { movement: PropsExplorerMovement | null; movementAvailability: CurrentMovementAvailability } {
+  if (entry.row.marketType.toLowerCase() !== 'over_under') {
+    return { movement: null, movementAvailability: 'insufficient' };
+  }
+  const previous = entry.board.previous;
+  if (!previous) return { movement: null, movementAvailability: 'unavailable' };
+  const sameMarket = (row: CurrentBoardRow) =>
+    row.playerId === entry.row.playerId
+    && row.sportsbook === entry.row.sportsbook
+    && row.propType === entry.row.propType
+    && row.marketType.toLowerCase() === 'over_under';
+  const history: MovementObservation[] = [
+    ...previous.rows.filter(sameMarket).map((row) => ({
+      side: row.side,
+      lineValue: row.line,
+      oddsAmerican: row.oddsAmerican,
+      oddsDecimal: null,
+      observedAt: previous.observedAt,
+    })),
+    ...entry.board.rows.filter(sameMarket).map((row) => ({
+      side: row.side,
+      lineValue: row.line,
+      oddsAmerican: row.oddsAmerican,
+      oddsDecimal: null,
+      observedAt: entry.board.observedAt,
+    })),
+  ];
+  return classifyCurrentMovement(computeMovement({
+    side: entry.row.side,
+    lineValue: entry.row.line,
+    oddsAmerican: entry.row.oddsAmerican,
+    oddsDecimal: null,
+  }, history));
 }
 
 function comparisonRows(universe: readonly ListedRow[], entry: ListedRow, books: readonly string[]): ListedRow[] {
@@ -155,6 +191,7 @@ export async function serveLivePropsFromCurrentBoard(input: GetPlayerPropsForExp
       gameId: game.gameId,
       now: input.now.toISOString(),
       includeStale: true,
+      includePrevious: true,
     });
     if (board.available) boards.push({ game, board });
     else unavailableGames.push({ gameId: game.gameId, reason: board.reason });
@@ -211,6 +248,7 @@ export async function serveLivePropsFromCurrentBoard(input: GetPlayerPropsForExp
         };
     const offerP = entry.row.impliedProbability ?? null;
     const oppositeP = oppositeImplied(universe, entry);
+    const movement = movementFor(entry);
     return {
       gameId: entry.game.gameId,
       playerId: Number(entry.row.playerId),
@@ -228,7 +266,8 @@ export async function serveLivePropsFromCurrentBoard(input: GetPlayerPropsForExp
         : null,
       bestPrice,
       arb: null,
-      movement: null,
+      movement: movement.movement,
+      movementAvailability: movement.movementAvailability,
       snapshotAt: entry.board.observedAt,
       marketContext: 'live',
       lineLabel: entry.board.freshness === 'stale' ? STALE_OBSERVED_LINE_LABEL : LATEST_OBSERVED_LINE_LABEL,

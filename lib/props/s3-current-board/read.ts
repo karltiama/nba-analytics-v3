@@ -49,6 +49,8 @@ export type CurrentBoardResponse =
       };
       rows: CurrentBoardRow[];
       freshness: 'fresh' | 'stale';
+      /** The single archive named by previousArchiveKey. Absent unless the caller asked for it. */
+      previous?: { observedAt: string; rows: CurrentBoardRow[] } | null;
       eligibility: 'pregame';
       completeness: {
         status: 'complete';
@@ -133,6 +135,46 @@ async function readManifest(store: CurrentBoardStore, key: string): Promise<Publ
   }
 }
 
+function previousSnapshotKey(gameId: string, key: string | null): string | null {
+  if (!key || key.includes('..')) return null;
+  if (!key.includes('/entity=player_prop_snapshots/')) return null;
+  if (!key.includes(`/game_id=${gameId}/`) || !key.endsWith('.json.gz')) return null;
+  return key;
+}
+
+async function loadPreviousSnapshot(
+  store: CurrentBoardStore,
+  gameId: string,
+  previousKey: string | null
+): Promise<{ observedAt: string; rows: CurrentBoardRow[] } | null> {
+  const key = previousSnapshotKey(gameId, previousKey);
+  if (!key) return null;
+  try {
+    const manifest = await readManifest(store, `${key}.publication.json`);
+    if (!manifest || manifest.archiveKey !== key || manifest.gameId !== gameId) return null;
+    const snapshot = await loadVerifiedSnapshot(store, {
+      schemaVersion: 1,
+      gameId,
+      archiveKey: key,
+      manifestKey: `${key}.publication.json`,
+      pullRunId: manifest.pullRunId,
+      observedAt: manifest.observedAt,
+      controllerEnqueuedAt: manifest.controllerEnqueuedAt,
+      gameStartTime: manifest.observedAt,
+      envelopeChecksum: manifest.envelopeChecksum,
+      manifestChecksum: manifest.manifestChecksum,
+      previousArchiveKey: null,
+    }, manifest, { fetchMs: 0, decompressMs: 0, verifyMs: 0, compressedBytes: 0, uncompressedBytes: 0 });
+    if (!snapshot || publicationEvidenceProblem(manifest, snapshot.envelope)) return null;
+    return {
+      observedAt: manifest.observedAt,
+      rows: snapshot.envelope.rows.map(boardRow),
+    };
+  } catch {
+    return null;
+  }
+}
+
 function pointerAgrees(pointer: CurrentPointer, manifest: PublicationManifest): boolean {
   return manifest.manifestChecksum === pointer.manifestChecksum
     && manifest.archiveKey === pointer.archiveKey
@@ -147,7 +189,7 @@ function responseFrom(
   manifest: PublicationManifest,
   envelope: PlayerPropArchiveEnvelope,
   freshness: 'fresh' | 'stale',
-): CurrentBoardResponse {
+): Extract<CurrentBoardResponse, { available: true }> {
   return {
     available: true,
     gameId,
@@ -251,6 +293,8 @@ export async function readCurrentBoard(args: {
   freshnessMs?: number;
   /** Explorer display only. Other callers keep a stale board unavailable. */
   includeStale?: boolean;
+  /** Explorer display only. Reads the one archive named by the current pointer. */
+  includePrevious?: boolean;
   cache?: VerifiedSnapshotCache;
   timing?: (timing: CurrentBoardReadTiming) => void;
 }): Promise<CurrentBoardResponse> {
@@ -339,7 +383,11 @@ export async function readCurrentBoard(args: {
       || publicationEvidenceProblem(agreedManifest, snapshot.envelope) != null;
     phases.verifyMs += performance.now() - evidenceStarted;
     if (evidenceFailed || !snapshot) return finish(unavailable(args.gameId, 'unavailable'), null);
-    return finish(responseFrom(args.gameId, pointer, agreedManifest, snapshot.envelope, boardFreshness), snapshot.decodedBytes);
+    const response = responseFrom(args.gameId, pointer, agreedManifest, snapshot.envelope, boardFreshness);
+    if (args.includePrevious === true) {
+      response.previous = await loadPreviousSnapshot(args.store, args.gameId, pointer.previousArchiveKey);
+    }
+    return finish(response, snapshot.decodedBytes);
   } catch {
     return finish(unavailable(args.gameId, 'unavailable'), null);
   }

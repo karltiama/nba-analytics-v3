@@ -565,8 +565,12 @@ export type PropsExplorerRow = {
   arb: PropsExplorerArb | null;
   /** Line and price movement at this book since the first stored pull; live over/under rows only. */
   movement: PropsExplorerMovement | null;
-  /** Restoration rows distinguish a missing observation archive from an empty matched history. */
-  movementAvailability?: 'unavailable' | 'empty' | 'calculated';
+  /**
+   * Restoration rows use unavailable, empty, or calculated.
+   * The current board uses unavailable, insufficient, flat, odds_changed, or line_changed.
+   * flat is a verified unchanged market, not missing history.
+   */
+  movementAvailability?: 'unavailable' | 'empty' | 'calculated' | 'insufficient' | 'flat' | 'odds_changed' | 'line_changed';
   snapshotAt: string;
   marketContext: PropsMarketContext;
   lineLabel: string;
