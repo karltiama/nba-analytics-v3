@@ -2,7 +2,16 @@ import { Pool, type QueryResult, type QueryResultRow } from 'pg';
 import { servingDatabaseUrl } from '@/lib/db/credential-mode';
 import { databaseSession } from '@/lib/db/session-context';
 
-const connectionString = servingDatabaseUrl();
+function connectionStringForProcess(): string {
+  const mode = process.env.DATABASE_CREDENTIAL_MODE?.trim();
+  // Preview builds do not receive the production credential mode. Runtime still requires it.
+  if (process.env.NEXT_PHASE === 'phase-production-build' && mode !== 'legacy' && mode !== 'restricted') {
+    return 'postgresql://build:unused@127.0.0.1:1/postgres';
+  }
+  return servingDatabaseUrl();
+}
+
+const connectionString = connectionStringForProcess();
 
 /** Match Lambdas (e.g. lambda/odds-pre-game-snapshot): trim avoids ENOTFOUND from stray newlines in host; SSL required for Supabase. */
 const useSupabaseSsl =
