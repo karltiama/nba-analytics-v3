@@ -12,8 +12,12 @@ variable "acquisition_retention_database_url" {
 
 locals {
   acquisition_retention_raw_prefix = trim(var.nba_raw_prefix, "/")
-  acquisition_retention_envelopes  = "arn:aws:s3:::${var.nba_data_bucket_name}/${local.acquisition_retention_raw_prefix}/source=balldontlie/league=nba/season=2026/entity=acq_games/*"
-  acquisition_retention_cold       = "arn:aws:s3:::${var.nba_data_bucket_name}/ops-ledger/version=acq-ledger-cold.v1/*"
+  acquisition_retention_envelopes = [
+    "arn:aws:s3:::${var.nba_data_bucket_name}/${local.acquisition_retention_raw_prefix}/source=balldontlie/league=nba/season=2026/entity=acq_games/*",
+    "arn:aws:s3:::${var.nba_data_bucket_name}/${local.acquisition_retention_raw_prefix}/source=balldontlie/league=nba/season=2026/entity=acq_scoreboard_games/*",
+    "arn:aws:s3:::${var.nba_data_bucket_name}/${local.acquisition_retention_raw_prefix}/source=balldontlie/league=nba/season=2026/entity=acq_box_scores_live/*",
+  ]
+  acquisition_retention_cold = "arn:aws:s3:::${var.nba_data_bucket_name}/ops-ledger/version=acq-ledger-cold.v1/*"
 }
 
 data "archive_file" "acquisition_retention" {
@@ -79,21 +83,22 @@ resource "aws_iam_role_policy" "lambda_acquisition_retention_objects" {
 }
 
 resource "aws_lambda_function" "acquisition_retention" {
-  filename         = data.archive_file.acquisition_retention.output_path
-  function_name    = "nba-acquisition-retention"
-  role             = aws_iam_role.lambda_acquisition_retention_execution.arn
-  handler          = "index.handler"
-  runtime          = "nodejs22.x"
-  architectures    = ["x86_64"]
-  timeout          = 30
-  memory_size      = 256
-  source_code_hash = data.archive_file.acquisition_retention.output_base64sha256
+  filename                       = data.archive_file.acquisition_retention.output_path
+  function_name                  = "nba-acquisition-retention"
+  role                           = aws_iam_role.lambda_acquisition_retention_execution.arn
+  handler                        = "index.handler"
+  runtime                        = "nodejs22.x"
+  architectures                  = ["x86_64"]
+  timeout                        = 30
+  memory_size                    = 256
+  reserved_concurrent_executions = 1
+  source_code_hash               = data.archive_file.acquisition_retention.output_base64sha256
 
   environment {
     variables = {
-      ACQUISITION_RETENTION                 = "plan"
-      ACQUISITION_RETENTION_TARGET          = "production"
-      ACQUISITION_RETENTION_DATABASE_URL    = var.acquisition_retention_database_url
+      ACQUISITION_RETENTION              = "plan"
+      ACQUISITION_RETENTION_TARGET       = "production"
+      ACQUISITION_RETENTION_DATABASE_URL = var.acquisition_retention_database_url
     }
   }
 }
