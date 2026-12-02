@@ -53,3 +53,12 @@ export function assertProductionRetentionExecute(config: StorageItConfig, env: N
   if (env.ACQUISITION_RETENTION_EXECUTE !== 'authorized') throw new RetentionExecutionError('production execute is not authorized');
   assertProductionRetentionTarget(config);
 }
+
+export async function assertProductionRetentionSession(reader: {
+  query(sql: string, params?: readonly unknown[]): Promise<{ rows: readonly Record<string, unknown>[] }>;
+}): Promise<void> {
+  const result = await reader.query('SELECT current_user AS current_user');
+  if (result.rows[0]?.current_user !== APPROVED_RETENTION_ROLE) {
+    throw new RetentionExecutionError('production session is not the retention identity');
+  }
+}

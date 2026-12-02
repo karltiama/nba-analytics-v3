@@ -286,5 +286,13 @@ $fn$;
 ALTER FUNCTION raw.expire_acquisition_requests(jsonb) OWNER TO court_context_retention_definer;
 
 REVOKE ALL ON FUNCTION raw.expire_acquisition_requests(jsonb) FROM PUBLIC, anon, authenticated, court_context_ingest;
-GRANT USAGE ON SCHEMA raw TO court_context_retention;
+GRANT USAGE ON SCHEMA raw, display TO court_context_retention;
+GRANT CONNECT ON DATABASE postgres TO court_context_retention;
+GRANT SELECT ON TABLE raw.acquisition_requests TO court_context_retention;
+GRANT SELECT ON TABLE display.scoreboard_games TO court_context_retention;
+GRANT SELECT ON TABLE display.scoreboard_collector_state TO court_context_retention;
+GRANT SELECT ON TABLE display.scoreboard_game_odds TO court_context_retention;
+GRANT SELECT ON TABLE display.scoreboard_odds_state TO court_context_retention;
+REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE raw.acquisition_requests FROM court_context_retention;
+REVOKE DELETE, TRUNCATE ON TABLE raw.acquisition_requests FROM court_context_ingest;
 GRANT EXECUTE ON FUNCTION raw.expire_acquisition_requests(jsonb) TO court_context_retention;

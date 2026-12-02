@@ -140,8 +140,18 @@ describe('retention manifest', () => {
           config,
           reader: {
             async query(sql: string) {
-              if (sql.includes('to_char')) throw Object.assign(new Error('permission denied for table acquisition_requests'), { code: '42501' });
-              return { rows: [{ request_id: 'req-1', pinned_by_foreign_key: false, referenced_by_parent: false }] };
+              if (sql.includes('FROM raw.acquisition_requests') && sql.includes('cursor_started_at')) {
+                return {
+                  rows: [{
+                    request_id: 'req-1',
+                    cursor_started_at: '1971-01-01T00:00:00.000000Z',
+                    request_started_at: '1971-01-01T00:00:00.000Z',
+                    pinned_by_foreign_key: false,
+                    referenced_by_parent: false,
+                  }],
+                };
+              }
+              throw Object.assign(new Error('permission denied for table acquisition_requests'), { code: '42501' });
             },
           },
           retention,

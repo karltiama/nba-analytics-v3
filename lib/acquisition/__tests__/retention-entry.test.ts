@@ -1,5 +1,28 @@
 import { describe, expect, it } from 'vitest';
-import { acquisitionRetentionMaxBatches, acquisitionRetentionMode, runAcquisitionRetentionEntry } from '@/lib/acquisition/retention-entry';
+import { acquisitionRetentionMaxBatches, acquisitionRetentionMode, planAcquisitionRetentionScan, runAcquisitionRetentionEntry } from '@/lib/acquisition/retention-entry';
+
+function scanRow(id: string, index: number, archiveStatus: string, parseOk: boolean) {
+  const cursor = `1971-01-01T00:00:${String(index).padStart(2, '0')}.000000Z`;
+  return {
+    request_id: id,
+    cursor_started_at: cursor,
+    request_started_at: new Date('1971-01-01T00:00:00.000Z'),
+    archive_status: archiveStatus,
+    parse_ok: parseOk,
+    pinned_by_foreign_key: false,
+    referenced_by_parent: false,
+  };
+}
+
+function pageReader(rows: Record<string, unknown>[]) {
+  return {
+    async query(_sql: string, params?: readonly unknown[]) {
+      const cursor = params?.[0];
+      const start = cursor == null ? 0 : rows.findIndex((row) => row.cursor_started_at === cursor) + 1;
+      return { rows: rows.slice(start, start + 25), rowCount: Math.min(25, Math.max(rows.length - start, 0)) };
+    },
+  };
+}
 
 describe('acquisition retention entry', () => {
   it('stays disabled unless plan or an authorized execute is set', () => {
@@ -19,6 +42,26 @@ describe('acquisition retention entry', () => {
     expect(acquisitionRetentionMaxBatches('production')).toBe(1);
     expect(acquisitionRetentionMaxBatches('isolated', 4)).toBe(4);
     expect(acquisitionRetentionMaxBatches('isolated', 8)).toBe(4);
+  });
+
+  it('reaches a database-eligible row behind one blocked page and stops at the scan budget', async () => {
+    const now = new Date('2026-12-01T00:00:00.000Z');
+    const rows = [
+      ...Array.from({ length: 25 }, (_, index) => scanRow(`blocked-${index}`, index, 'pending', false)),
+      scanRow('eligible-1', 25, 'archived', true),
+    ];
+    const planned = await planAcquisitionRetentionScan(pageReader(rows), now);
+    expect(planned.reachedDatabaseEligible).toBe(true);
+    expect(planned.databaseEligible).toBe(1);
+    expect(planned.blocked).toBe(25);
+    expect(planned.queries).toBe(2);
+
+    const blocked = Array.from({ length: 201 }, (_, index) => scanRow(`old-${index}`, index, 'pending', false));
+    const budget = await planAcquisitionRetentionScan(pageReader(blocked), now);
+    expect(budget.reachedDatabaseEligible).toBe(false);
+    expect(budget.considered).toBe(200);
+    expect(budget.stopReason).toBe('row_budget');
+    expect(budget.queries).toBe(8);
   });
 
   it('returns without deleting when the entry is disabled', async () => {

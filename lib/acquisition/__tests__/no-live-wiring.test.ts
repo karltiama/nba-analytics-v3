@@ -36,6 +36,7 @@ const ALLOWED_IMPORTERS = new Set([
   'lib/scoreboard/lambda.ts',
   'scripts/storage-it-prepare.ts',
   'scripts/storage-bench.ts',
+  'lambda/acquisition-retention/index.ts',
 ]);
 const PRODUCTION_IMPORTERS = [
   'lib/games/status-sync-acquisition.ts',

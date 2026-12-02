@@ -38,7 +38,12 @@ function throwingStore(): AcqArchiveStore {
   return { putIfAbsent: fail, head: fail, get: fail };
 }
 
-const reader = { query: async () => ({ rows: [], rowCount: 0 }) };
+const reader = {
+  query: async (sql: string) => {
+    if (sql.includes('current_user')) return { rows: [{ current_user: 'court_context_retention' }], rowCount: 1 };
+    return { rows: [], rowCount: 0 };
+  },
+};
 
 describe('production retention authorization', () => {
   it('stays disabled without an explicit target', async () => {
@@ -120,6 +125,19 @@ describe('production retention authorization', () => {
       store: throwingStore(),
       maxBatches: 4,
     })).resolves.toMatchObject({ status: 'executed', deleted: 0, blocked: 0, batches: 0 });
+  });
+
+  it('rejects a production session that is not the retention role', async () => {
+    const other = {
+      query: async () => ({ rows: [{ current_user: 'postgres' }], rowCount: 1 }),
+    };
+    await expect(runAcquisitionRetentionEntry({
+      env: { ACQUISITION_RETENTION: 'plan', ACQUISITION_RETENTION_TARGET: 'production' },
+      config: productionConfig(),
+      reader: other,
+      retention: other,
+      store: throwingStore(),
+    })).rejects.toThrow(/retention identity/);
   });
 
   it('keeps the isolated executor on the loopback guard', async () => {
