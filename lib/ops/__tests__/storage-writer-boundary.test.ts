@@ -8,6 +8,8 @@ import { MemoryStorageReservationStore, type StorageAdmissionConfig } from '@/li
 import { CLUSTER_HALT_BYTES } from '@/lib/ops/storage-budget';
 import {
   GAME_STATUS_PHYSICAL_GROWTH_BOUND_BYTES,
+  SCOREBOARD_MAX_GAMES_PER_SEASON_TYPE,
+  SCOREBOARD_MEASURED_WORST_BYTES,
   SCOREBOARD_PHYSICAL_GROWTH_BOUND_BYTES,
 } from '@/lib/ops/storage-growth-bounds';
 import { runLambdaScoreboard } from '@/lib/scoreboard/lambda';
@@ -176,6 +178,8 @@ describe('scoreboard and game-status write boundaries', () => {
     expect(slipped.wroteDb).toBe(false);
     expect(slipped.reason).toContain('no room');
     expect(calls).toEqual([]);
-    expect(SCOREBOARD_PHYSICAL_GROWTH_BOUND_BYTES).toBeGreaterThan(1);
+    expect(SCOREBOARD_MAX_GAMES_PER_SEASON_TYPE).toBe(45);
+    expect(SCOREBOARD_MEASURED_WORST_BYTES).toBe(3_784_704);
+    expect(SCOREBOARD_PHYSICAL_GROWTH_BOUND_BYTES).toBe(7_569_408);
   });
 });

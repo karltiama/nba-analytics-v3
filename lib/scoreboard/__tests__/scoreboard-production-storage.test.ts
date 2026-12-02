@@ -221,18 +221,18 @@ describe('scoreboard production admission', () => {
     const release = vi.spyOn(reservations, 'releaseStranded');
     const subject = tracked();
     subject.fetch.mockRejectedValueOnce(new Error('writer interrupted'));
-    await expect(
-      runLambdaScoreboard({
-        env: LIVE,
-        now: NOW,
-        store: subject.store,
-        ledger: subject.ledger,
-        fetch: { games: subject.fetch, liveBox: subject.fetch },
-        invocationId: 'partial',
-        reservations,
-        measureCluster: async () => measurement(),
-      })
-    ).rejects.toThrow('writer interrupted');
+    const interrupted = await runLambdaScoreboard({
+      env: LIVE,
+      now: NOW,
+      store: subject.store,
+      ledger: subject.ledger,
+      fetch: { games: subject.fetch, liveBox: subject.fetch },
+      invocationId: 'partial',
+      reservations,
+      measureCluster: async () => measurement(),
+    });
+    expect(interrupted.status).toBe('failed');
+    expect(interrupted.reason).toMatch(/writer interrupted/);
     expect(reservations.snapshot().active.partial?.boundBytes).toBe(SCOREBOARD_PHYSICAL_GROWTH_BOUND_BYTES);
     expect(reservations.snapshot().settled.partial).toBeUndefined();
     expect(release).not.toHaveBeenCalled();
