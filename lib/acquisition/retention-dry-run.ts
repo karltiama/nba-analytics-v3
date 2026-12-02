@@ -23,6 +23,7 @@ export const ACQUISITION_RETENTION_MAX_BATCHES = 4;
 export const ACQUISITION_SCAN_PAGE_SIZE = 25;
 export const ACQUISITION_SCAN_MAX_PAGES = 8;
 export const ACQUISITION_SCAN_MAX_ROWS = 200;
+/** Database query time only. Archive reads use the execution deadline, not this clock. */
 export const ACQUISITION_SCAN_MAX_MS = 5_000;
 export const ACQUISITION_SCAN_MAX_QUERIES = 8;
 
@@ -81,8 +82,8 @@ FROM (
 
 /**
  * Oldest keyset page. $1/$2 are the previous (request_started_at, request_id).
- * A blocked row stays in the table and is visible to the next execution,
- * which starts again with a null cursor.
+ * A blocked row stays in the table. The next execution continues from the
+ * committed microsecond cursor, and a wrap starts again at the oldest row.
  */
 export const ACQUISITION_RETENTION_SCAN_SQL = `
 SELECT r.request_id,

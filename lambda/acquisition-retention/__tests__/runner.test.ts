@@ -38,6 +38,9 @@ describe('acquisition retention runner', () => {
         ACQUISITION_RETENTION: 'execute',
         ACQUISITION_RETENTION_EXECUTE: 'authorized',
         ACQUISITION_RETENTION_TARGET: 'production',
+        ACQUISITION_RETENTION_SCHEDULED: 'authorized',
+        action: 'verify-archives',
+        requestIds: ['not-used-without-plan-and-url'],
       });
       expect(ignoredEvent).toEqual({ status: 'unconfigured', deleted: 0, blocked: 0, batches: 0 });
     } finally {

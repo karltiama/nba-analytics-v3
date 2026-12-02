@@ -17,6 +17,11 @@ import {
 } from '@/lib/acquisition/retention-dry-run';
 import { runIsolatedAcquisitionRetention, type RetentionRunReport } from '@/lib/acquisition/retention-executor';
 import {
+  ACQUISITION_RETENTION_DEADLINE_MS,
+  type RetentionCursor,
+  type RetentionCursorStore,
+} from '@/lib/acquisition/retention-progress';
+import {
   assertProductionRetentionExecute,
   assertProductionRetentionPlan,
   assertProductionRetentionSession,
@@ -36,8 +41,18 @@ export function acquisitionRetentionMode(env: NodeJS.ProcessEnv = process.env): 
   return 'disabled';
 }
 
-export function acquisitionRetentionMaxBatches(target: 'isolated' | 'production', requested = 1): number {
-  return Math.min(requested, target === 'production' ? 1 : ACQUISITION_RETENTION_MAX_BATCHES);
+export function acquisitionRetentionScheduled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.ACQUISITION_RETENTION_SCHEDULED === 'authorized';
+}
+
+export function acquisitionRetentionMaxBatches(
+  target: 'isolated' | 'production',
+  requested = 1,
+  env: NodeJS.ProcessEnv = process.env
+): number {
+  const scheduled = target === 'production' && acquisitionRetentionScheduled(env);
+  const cap = target === 'production' && !scheduled ? 1 : ACQUISITION_RETENTION_MAX_BATCHES;
+  return Math.min(requested, cap);
 }
 
 export function acquisitionRetentionTarget(env: NodeJS.ProcessEnv = process.env): 'isolated' | 'production' | 'unset' {
@@ -46,7 +61,7 @@ export function acquisitionRetentionTarget(env: NodeJS.ProcessEnv = process.env)
   return 'unset';
 }
 
-export type RetentionPlanStop = 'exhausted' | 'window' | 'row_budget' | 'page_budget' | 'query_budget' | 'time_budget';
+export type RetentionPlanStop = 'exhausted' | 'window' | 'row_budget' | 'page_budget' | 'query_budget' | 'time_budget' | 'execution_deadline';
 
 export function classifyRetentionScanRow(row: Record<string, unknown>, now: Date): string {
   const started = row.request_started_at instanceof Date ? row.request_started_at : new Date(String(row.request_started_at ?? ''));
@@ -59,7 +74,11 @@ export function classifyRetentionScanRow(row: Record<string, unknown>, now: Date
 }
 
 /** Read-only scan. It does not publish an object and does not delete a row. */
-export async function planAcquisitionRetentionScan(reader: SqlClient, now = new Date()): Promise<{
+export async function planAcquisitionRetentionScan(
+  reader: SqlClient,
+  now = new Date(),
+  options?: { cursor?: RetentionCursor | null; deadlineAt?: number }
+): Promise<{
   considered: number;
   blocked: number;
   databaseEligible: number;
@@ -67,46 +86,62 @@ export async function planAcquisitionRetentionScan(reader: SqlClient, now = new 
   blockedReasons: Record<string, number>;
   queries: number;
   stopReason: RetentionPlanStop;
+  cursor: RetentionCursor | null;
+  wrapped: boolean;
+  eligibleIds: string[];
 }> {
   const cutoff = now.getTime() - ACQUISITION_RETENTION_DAYS * 24 * 60 * 60 * 1000;
-  let cursorAt: string | null = null;
-  let cursorId: string | null = null;
+  let cursorAt: string | null = options?.cursor?.startedAt ?? null;
+  let cursorId: string | null = options?.cursor?.requestId ?? null;
   let queries = 0;
   let scanned = 0;
   let blocked = 0;
   let databaseEligible = 0;
+  let queryMs = 0;
+  let wrapped = false;
+  const eligibleIds: string[] = [];
   const blockedReasons: Record<string, number> = {};
-  const started = Date.now();
   let stopReason: RetentionPlanStop = 'exhausted';
+  const finish = (reason: RetentionPlanStop, wrap: boolean) => {
+    if (wrap) wrapped = true;
+    return {
+      considered: scanned,
+      blocked,
+      databaseEligible,
+      reachedDatabaseEligible: databaseEligible > 0,
+      blockedReasons,
+      queries,
+      stopReason: reason,
+      cursor: wrapped || !cursorAt || !cursorId ? null : { startedAt: cursorAt, requestId: cursorId },
+      wrapped,
+      eligibleIds,
+    };
+  };
   while (scanned < ACQUISITION_SCAN_MAX_ROWS) {
+    if (options?.deadlineAt != null && Date.now() >= options.deadlineAt) return finish('execution_deadline', false);
     if (queries >= ACQUISITION_SCAN_MAX_QUERIES || queries >= ACQUISITION_SCAN_MAX_PAGES) {
-      stopReason = queries >= ACQUISITION_SCAN_MAX_PAGES ? 'page_budget' : 'query_budget';
-      break;
+      return finish(queries >= ACQUISITION_SCAN_MAX_PAGES ? 'page_budget' : 'query_budget', false);
     }
-    if (Date.now() - started >= ACQUISITION_SCAN_MAX_MS) {
-      stopReason = 'time_budget';
-      break;
-    }
+    if (queryMs >= ACQUISITION_SCAN_MAX_MS) return finish('time_budget', false);
+    const queryStarted = Date.now();
     const selected = await reader.query(ACQUISITION_RETENTION_SCAN_SQL, [cursorAt, cursorId, ACQUISITION_SCAN_PAGE_SIZE]);
+    queryMs += Date.now() - queryStarted;
     queries += 1;
-    if (selected.rows.length === 0) break;
+    if (selected.rows.length === 0) return finish('exhausted', true);
     for (const row of selected.rows) {
       const cursor = row.cursor_started_at;
-      if (typeof cursor !== 'string' || cursor.length === 0) {
-        stopReason = 'exhausted';
-        return { considered: scanned, blocked, databaseEligible, reachedDatabaseEligible: databaseEligible > 0, blockedReasons, queries, stopReason };
-      }
-      cursorAt = cursor;
-      cursorId = String(row.request_id);
+      if (typeof cursor !== 'string' || cursor.length === 0) return finish('exhausted', false);
+      const requestId = String(row.request_id);
       const startedAt = row.request_started_at instanceof Date ? row.request_started_at.getTime() : Date.parse(String(row.request_started_at));
-      if (Number.isFinite(startedAt) && startedAt >= cutoff) {
-        stopReason = 'window';
-        return { considered: scanned, blocked, databaseEligible, reachedDatabaseEligible: databaseEligible > 0, blockedReasons, queries, stopReason };
-      }
+      if (Number.isFinite(startedAt) && startedAt >= cutoff) return finish('window', true);
+      cursorAt = cursor;
+      cursorId = requestId;
       scanned += 1;
       const reason = classifyRetentionScanRow(row, now);
-      if (reason === 'database_eligible') databaseEligible += 1;
-      else {
+      if (reason === 'database_eligible') {
+        databaseEligible += 1;
+        eligibleIds.push(requestId);
+      } else {
         blocked += 1;
         blockedReasons[reason] = (blockedReasons[reason] ?? 0) + 1;
       }
@@ -114,18 +149,12 @@ export async function planAcquisitionRetentionScan(reader: SqlClient, now = new 
         stopReason = 'row_budget';
         break;
       }
+      if (queryMs >= ACQUISITION_SCAN_MAX_MS) return finish('time_budget', false);
     }
-    if (selected.rows.length < ACQUISITION_SCAN_PAGE_SIZE) break;
+    if (stopReason === 'row_budget') return finish('row_budget', false);
+    if (selected.rows.length < ACQUISITION_SCAN_PAGE_SIZE) return finish('exhausted', true);
   }
-  return {
-    considered: scanned,
-    blocked,
-    databaseEligible,
-    reachedDatabaseEligible: databaseEligible > 0,
-    blockedReasons,
-    queries,
-    stopReason,
-  };
+  return finish(stopReason, false);
 }
 
 export async function runAcquisitionRetentionEntry(input: {
@@ -136,6 +165,7 @@ export async function runAcquisitionRetentionEntry(input: {
   store?: AcqArchiveStore;
   now?: Date;
   maxBatches?: number;
+  cursorStore?: RetentionCursorStore;
 }): Promise<{
   status: 'disabled' | 'planned' | 'executed' | 'unconfigured';
   deleted: number;
@@ -146,11 +176,14 @@ export async function runAcquisitionRetentionEntry(input: {
   reachedDatabaseEligible?: boolean;
   blockedReasons?: Record<string, number>;
   queries?: number;
-  stopReason?: RetentionPlanStop;
+  stopReason?: RetentionPlanStop | NonNullable<RetentionRunReport['stopReason']>;
   deletedIds?: string[];
   replayed?: RetentionRunReport['replayed'];
   stopped?: boolean;
   blockedItems?: RetentionRunReport['blocked'];
+  overlap?: boolean;
+  cursor?: RetentionCursor | null;
+  wrapped?: boolean;
 }> {
   const env = input.env ?? process.env;
   const mode = acquisitionRetentionMode(env);
@@ -175,25 +208,41 @@ export async function runAcquisitionRetentionEntry(input: {
     assertProductionRetentionExecute(input.config, env);
     await assertProductionRetentionSession(input.reader);
   }
-  const report: RetentionRunReport = await runIsolatedAcquisitionRetention({
-    config: input.config,
-    reader: input.reader,
-    retention: input.retention,
-    store: input.store,
-    now: input.now,
-    batchSize: 25,
-    maxBatches: acquisitionRetentionMaxBatches(target, input.maxBatches ?? 1),
-    target,
-    env,
-  });
-  return {
-    status: 'executed',
-    deleted: report.deletedIds.length,
-    blocked: report.blocked.length,
-    batches: report.batches,
-    deletedIds: report.deletedIds,
-    replayed: report.replayed,
-    stopped: report.stopped,
-    blockedItems: report.blocked,
-  };
+  const now = input.now ?? new Date();
+  const lease = input.cursorStore ? await input.cursorStore.claim(now, 'acquisition-retention') : null;
+  if (input.cursorStore && !lease) {
+    return { status: 'executed', deleted: 0, blocked: 0, batches: 0, overlap: true };
+  }
+  try {
+    const report: RetentionRunReport = await runIsolatedAcquisitionRetention({
+      config: input.config,
+      reader: input.reader,
+      retention: input.retention,
+      store: input.store,
+      now,
+      batchSize: 25,
+      maxBatches: acquisitionRetentionMaxBatches(target, input.maxBatches ?? 1, env),
+      target,
+      env,
+      cursor: lease?.cursor ?? null,
+      deadlineAt: Date.now() + ACQUISITION_RETENTION_DEADLINE_MS,
+    });
+    if (lease && input.cursorStore) await input.cursorStore.commit(lease.token, report.wrapped ? null : report.cursor);
+    return {
+      status: 'executed',
+      deleted: report.deletedIds.length,
+      blocked: report.blocked.length,
+      batches: report.batches,
+      deletedIds: report.deletedIds,
+      replayed: report.replayed,
+      stopped: report.stopped,
+      blockedItems: report.blocked,
+      overlap: false,
+      cursor: report.cursor,
+      wrapped: report.wrapped,
+      stopReason: report.stopReason ?? undefined,
+    };
+  } finally {
+    if (lease && input.cursorStore) await input.cursorStore.release(lease.token);
+  }
 }

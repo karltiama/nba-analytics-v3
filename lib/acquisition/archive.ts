@@ -54,7 +54,7 @@ export interface AcqArchiveStore {
    * maxBytes stops a caller from buffering an object past that compressed size.
    * Provider reads omit it. Cold metadata reads set it.
    */
-  get(key: string, options?: { maxBytes?: number }): Promise<{ body: Buffer; metadata: Record<string, string> } | null>;
+  get(key: string, options?: { maxBytes?: number; signal?: AbortSignal }): Promise<{ body: Buffer; metadata: Record<string, string> } | null>;
 }
 
 export type AcqArchiveStatus = 'ARCHIVED' | 'ARCHIVE_FAILED' | 'IMMUTABILITY_CONFLICT';
@@ -254,7 +254,7 @@ export class InMemoryAcqArchiveStore implements AcqArchiveStore {
     return o ? { metadata: { ...o.metadata } } : null;
   }
 
-  async get(key: string, options?: { maxBytes?: number }) {
+  async get(key: string, options?: { maxBytes?: number; signal?: AbortSignal }) {
     const o = this.objects.get(key);
     if (!o) return null;
     if (options?.maxBytes != null && o.body.length > options.maxBytes) {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { acquisitionRetentionMaxBatches, acquisitionRetentionMode, planAcquisitionRetentionScan, runAcquisitionRetentionEntry } from '@/lib/acquisition/retention-entry';
+import { acquisitionRetentionMaxBatches, acquisitionRetentionMode, acquisitionRetentionScheduled, planAcquisitionRetentionScan, runAcquisitionRetentionEntry } from '@/lib/acquisition/retention-entry';
 
 function scanRow(id: string, index: number, archiveStatus: string, parseOk: boolean) {
   const cursor = `1971-01-01T00:00:${String(index).padStart(2, '0')}.000000Z`;
@@ -38,10 +38,13 @@ describe('acquisition retention entry', () => {
   });
 
   it('caps a production execution at one batch and an isolated execution at four', () => {
-    expect(acquisitionRetentionMaxBatches('production', 4)).toBe(1);
-    expect(acquisitionRetentionMaxBatches('production')).toBe(1);
-    expect(acquisitionRetentionMaxBatches('isolated', 4)).toBe(4);
-    expect(acquisitionRetentionMaxBatches('isolated', 8)).toBe(4);
+    expect(acquisitionRetentionScheduled({})).toBe(false);
+    expect(acquisitionRetentionMaxBatches('production', 4, {})).toBe(1);
+    expect(acquisitionRetentionMaxBatches('production', 4, { ACQUISITION_RETENTION_SCHEDULED: 'yes' })).toBe(1);
+    expect(acquisitionRetentionMaxBatches('production', 4, { ACQUISITION_RETENTION_SCHEDULED: 'authorized' })).toBe(4);
+    expect(acquisitionRetentionMaxBatches('production', 8, { ACQUISITION_RETENTION_SCHEDULED: 'authorized' })).toBe(4);
+    expect(acquisitionRetentionMaxBatches('isolated', 4, {})).toBe(4);
+    expect(acquisitionRetentionMaxBatches('isolated', 8, {})).toBe(4);
   });
 
   it('reaches a database-eligible row behind one blocked page and stops at the scan budget', async () => {
@@ -62,6 +65,35 @@ describe('acquisition retention entry', () => {
     expect(budget.considered).toBe(200);
     expect(budget.stopReason).toBe('row_budget');
     expect(budget.queries).toBe(8);
+  });
+
+  it('reaches eligible rows behind more than 200 blocked rows on the next execution', async () => {
+    const now = new Date('2026-12-01T00:00:00.000Z');
+    const population = [
+      ...Array.from({ length: 201 }, (_, index) => scanRow(`blocked-${index}`, index, 'pending', false)),
+      scanRow('eligible-a', 201, 'archived', true),
+      scanRow('eligible-b', 202, 'archived', true),
+    ];
+    const first = await planAcquisitionRetentionScan(pageReader(population), now);
+    expect(first.databaseEligible).toBe(0);
+    expect(first.considered).toBe(200);
+    expect(first.wrapped).toBe(false);
+    expect(first.cursor?.requestId).toBe('blocked-199');
+
+    const interrupted = await planAcquisitionRetentionScan(pageReader(population), now, { cursor: first.cursor });
+    expect(interrupted.eligibleIds).toEqual(['eligible-a', 'eligible-b']);
+    expect(interrupted.blocked).toBe(1);
+    expect(interrupted.eligibleIds).not.toContain('blocked-200');
+
+    const second = await planAcquisitionRetentionScan(pageReader(population), now, { cursor: first.cursor });
+    expect(second.eligibleIds).toEqual(['eligible-a', 'eligible-b']);
+    expect(second.wrapped).toBe(true);
+    expect(second.cursor).toBeNull();
+
+    const reconsidered = await planAcquisitionRetentionScan(pageReader(population), now, { cursor: second.cursor });
+    expect(reconsidered.databaseEligible).toBe(0);
+    expect(reconsidered.blocked).toBe(200);
+    expect(reconsidered.eligibleIds).not.toContain('eligible-a');
   });
 
   it('returns without deleting when the entry is disabled', async () => {

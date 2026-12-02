@@ -1,13 +1,16 @@
 /**
  * Acquisition retention runner.
- * Plan is the default. Execute runs only when the function environment carries
- * the reviewed production authorization, and one invocation still caps at one batch.
- * The invocation event cannot grant that authorization.
+ * Plan is the default. A one-batch canary runs only when the function
+ * environment carries execute authorization. Four batches require a separate
+ * scheduled authorization that this deployment does not set. The invocation
+ * event cannot grant either authorization.
  * The database password stays in the connection and is not written to the result.
  */
 import { Pool } from 'pg';
 import type { AcqArchiveStore } from '../../lib/acquisition/archive';
-import { runAcquisitionRetentionEntry } from '../../lib/acquisition/retention-entry';
+import { runAcquisitionRetentionEntry, acquisitionRetentionScheduled } from '../../lib/acquisition/retention-entry';
+import { verifyAcquisitionContent } from '../../lib/acquisition/retention-dry-run';
+import { pgRetentionCursorStore } from '../../lib/acquisition/retention-progress';
 import {
   APPROVED_RETENTION_BUCKET,
   APPROVED_RETENTION_HOST,
@@ -83,11 +86,22 @@ function configFromUrl(url: URL, password: string): StorageItConfig {
   };
 }
 
-export async function handler(_event?: unknown, _context?: unknown): Promise<Record<string, unknown>> {
+function verificationIds(event: unknown): string[] | null {
+  if (event == null || typeof event !== 'object') return null;
+  const body = event as { action?: unknown; requestIds?: unknown };
+  if (body.action !== 'verify-archives' || !Array.isArray(body.requestIds)) return null;
+  if (body.requestIds.length < 1 || body.requestIds.length > 4) return null;
+  const ids = body.requestIds.filter((id): id is string => typeof id === 'string' && id.length > 0 && id.length <= 80);
+  return ids.length === body.requestIds.length ? ids : null;
+}
+
+export async function handler(event?: unknown, _context?: unknown): Promise<Record<string, unknown>> {
   // Lambda passes the invocation event as the first argument. The schedule
   // payload is empty. Authorization comes only from the function environment.
   const env = process.env;
   const mode = retentionRunnerMode(env);
+  const verifyIds = verificationIds(event);
+  if (verifyIds && mode !== 'plan') return { status: 'disabled', deleted: 0, blocked: 0, batches: 0 };
   if (mode === 'disabled') return { status: 'disabled', deleted: 0, blocked: 0, batches: 0 };
   const connectionString = (env.ACQUISITION_RETENTION_DATABASE_URL ?? '').trim();
   if (!connectionString.includes(APPROVED_RETENTION_HOST) || !connectionString.includes(APPROVED_RETENTION_PROJECT)) {
@@ -108,6 +122,38 @@ export async function handler(_event?: unknown, _context?: unknown): Promise<Rec
     : undefined;
   const client = await pool.connect();
   try {
+    if (verifyIds) {
+      const selected = await client.query(
+        `SELECT request_id, s3_key, envelope_sha256, body_sha256
+         FROM raw.acquisition_requests
+         WHERE request_id = ANY($1::text[])`,
+        [verifyIds]
+      );
+      const found = new Map(selected.rows.map((row) => [String(row.request_id), row]));
+      const archive = countingArchiveStore(new S3AcqArchiveStore({ bucket: APPROVED_RETENTION_BUCKET, region: 'us-east-1' }));
+      const results = [];
+      for (const id of verifyIds) {
+        const row = found.get(id);
+        if (!row || typeof row.s3_key !== 'string' || typeof row.envelope_sha256 !== 'string') {
+          results.push({ requestId: id, reason: 'missing_row' });
+          continue;
+        }
+        const verified = await verifyAcquisitionContent(archive, {
+          requestId: id,
+          s3Key: row.s3_key,
+          envelopeSha256: row.envelope_sha256,
+          bodySha256: typeof row.body_sha256 === 'string' ? row.body_sha256 : null,
+        });
+        results.push({
+          requestId: id,
+          reason: verified.reason,
+          objectExists: verified.objectExists,
+          envelopeChecksumMatches: verified.envelopeChecksumMatches,
+          bodyChecksumMatches: verified.bodyChecksumMatches,
+        });
+      }
+      return { status: 'verified', deleted: 0, blocked: 0, batches: 0, results, s3: archive.counts };
+    }
     const report = await runAcquisitionRetentionEntry({
       env,
       config: configFromUrl(url, password),
@@ -115,7 +161,8 @@ export async function handler(_event?: unknown, _context?: unknown): Promise<Rec
       retention: client,
       store,
       now: new Date(),
-      maxBatches: 1,
+      maxBatches: mode === 'execute' && acquisitionRetentionScheduled(env) ? 4 : 1,
+      cursorStore: mode === 'execute' ? pgRetentionCursorStore(client) : undefined,
     });
     if (mode === 'plan') return { ...report, deleted: 0 };
     return { ...report, s3: store?.counts };

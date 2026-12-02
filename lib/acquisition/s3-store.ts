@@ -57,10 +57,13 @@ export class S3AcqArchiveStore implements AcqArchiveStore {
 
   async get(
     key: string,
-    options?: { maxBytes?: number }
+    options?: { maxBytes?: number; signal?: AbortSignal }
   ): Promise<{ body: Buffer; metadata: Record<string, string> } | null> {
     try {
-      const out = await this.client.send(new GetObjectCommand({ Bucket: this.bucket, Key: key }));
+      const out = await this.client.send(
+        new GetObjectCommand({ Bucket: this.bucket, Key: key }),
+        options?.signal ? { abortSignal: options.signal } : undefined
+      );
       if (!out.Body) return null;
       const maxBytes = options?.maxBytes;
       if (maxBytes != null && out.ContentLength != null && out.ContentLength > maxBytes) {
