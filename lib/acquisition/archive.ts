@@ -30,6 +30,16 @@ export const ACQ_NO_BODY_SHA256 = 'none';
 
 export type AcqPutResult = 'created' | 'exists';
 
+export class AcqObjectTooLargeError extends Error {
+  constructor(
+    readonly key: string,
+    readonly maxBytes: number
+  ) {
+    super(`acquisition object exceeds ${maxBytes} bytes`);
+    this.name = 'AcqObjectTooLargeError';
+  }
+}
+
 export interface AcqArchiveStore {
   /** Create-only write. Returns 'exists' on precondition failure; throws on any other error. */
   putIfAbsent(input: {
@@ -40,7 +50,11 @@ export interface AcqArchiveStore {
     contentEncoding: string;
   }): Promise<AcqPutResult>;
   head(key: string): Promise<{ metadata: Record<string, string> } | null>;
-  get(key: string): Promise<{ body: Buffer; metadata: Record<string, string> } | null>;
+  /**
+   * maxBytes stops a caller from buffering an object past that compressed size.
+   * Provider reads omit it. Cold metadata reads set it.
+   */
+  get(key: string, options?: { maxBytes?: number }): Promise<{ body: Buffer; metadata: Record<string, string> } | null>;
 }
 
 export type AcqArchiveStatus = 'ARCHIVED' | 'ARCHIVE_FAILED' | 'IMMUTABILITY_CONFLICT';
@@ -240,9 +254,13 @@ export class InMemoryAcqArchiveStore implements AcqArchiveStore {
     return o ? { metadata: { ...o.metadata } } : null;
   }
 
-  async get(key: string) {
+  async get(key: string, options?: { maxBytes?: number }) {
     const o = this.objects.get(key);
-    return o ? { body: Buffer.from(o.body), metadata: { ...o.metadata } } : null;
+    if (!o) return null;
+    if (options?.maxBytes != null && o.body.length > options.maxBytes) {
+      throw new AcqObjectTooLargeError(key, options.maxBytes);
+    }
+    return { body: Buffer.from(o.body), metadata: { ...o.metadata } };
   }
 }
 

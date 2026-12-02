@@ -25,12 +25,24 @@ function walk(dir: string, out: string[]): void {
   }
 }
 
-/** game-status-sync and the display-only scoreboard collector. Props / odds / injuries stay unwired. */
+/**
+ * game-status-sync and the display-only scoreboard collector. Props / odds / injuries stay unwired.
+ * The storage-it prepare script is the opt-in local schema entry. It does not call the retention executor.
+ * The storage benchmark script is the only extra entry, and it is opt-in.
+ */
 const ALLOWED_IMPORTERS = new Set([
   'lib/games/status-sync-acquisition.ts',
   'lib/games/status-sync-lambda.ts',
   'lib/scoreboard/lambda.ts',
+  'scripts/storage-it-prepare.ts',
+  'scripts/storage-bench.ts',
 ]);
+const PRODUCTION_IMPORTERS = [
+  'lib/games/status-sync-acquisition.ts',
+  'lib/games/status-sync-lambda.ts',
+  'lib/scoreboard/lambda.ts',
+  'scripts/storage-it-prepare.ts',
+];
 
 describe('acquisition primitive wiring is limited to game-status-sync and the scoreboard collector', () => {
   it('no source outside lib/acquisition imports it except the allowlisted files', () => {
@@ -42,5 +54,12 @@ describe('acquisition primitive wiring is limited to game-status-sync and the sc
       .map((f) => path.relative(ROOT, f).replace(/\\/g, '/'));
     expect(importers.filter((f) => !ALLOWED_IMPORTERS.has(f))).toEqual([]);
     expect([...ALLOWED_IMPORTERS].every((f) => importers.includes(f))).toBe(true);
+  });
+
+  it('does not import the retention executor from production entry points', () => {
+    for (const file of PRODUCTION_IMPORTERS) {
+      expect(readFileSync(path.join(ROOT, file), 'utf8')).not.toContain('retention-executor');
+      expect(readFileSync(path.join(ROOT, file), 'utf8')).not.toContain('storage-bench');
+    }
   });
 });

@@ -6,8 +6,15 @@
  * reads one env file and rejects every other host, port, database, and bucket.
  */
 
+import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
-import { S3Client } from '@aws-sdk/client-s3';
+import path from 'node:path';
+import {
+  CreateBucketCommand,
+  HeadBucketCommand,
+  PutBucketVersioningCommand,
+  S3Client,
+} from '@aws-sdk/client-s3';
 import pg from 'pg';
 
 export const STORAGE_IT_PG_HOST = '127.0.0.1';
@@ -169,3 +176,118 @@ export function createStorageItPgClient(config: StorageItConfig, user: 'owner' |
   });
 }
 
+function psql(config: StorageItConfig, args: string[]) {
+  execFileSync(config.psqlBin, ['-h', config.pgHost, '-p', String(config.pgPort), '-U', config.pgUser, '-d', config.pgDatabase, '-v', 'ON_ERROR_STOP=1', ...args], {
+    env: { ...process.env, PGPASSWORD: config.pgPassword, PGSSLMODE: 'disable' },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+}
+
+const SCHEMA_FILES = [
+  'db/schemas/MIGRATION_acquisition_requests.sql',
+  'db/schemas/MIGRATION_display_scoreboard.sql',
+  'db/schemas/MIGRATION_display_scoreboard_odds.sql',
+  'db/schemas/MIGRATION_acquisition_parent_fk.sql',
+  'db/schemas/MIGRATION_acquisition_retention_executor.sql',
+] as const;
+
+/** Applies the existing acquisition and display migrations. Does not edit them. */
+export async function ensureStorageItSchema(config: StorageItConfig, repoRoot: string): Promise<void> {
+  assertStorageItConfig(config);
+  const client = createStorageItPgClient(config);
+  await client.connect();
+  try {
+    const identity = await client.query<{
+      version: string;
+      database: string;
+      addr: string;
+      port: number;
+      listen: string;
+    }>(
+      `SELECT current_setting('server_version') AS version,
+              current_database() AS database,
+              host(inet_server_addr()) AS addr,
+              inet_server_port() AS port,
+              current_setting('listen_addresses') AS listen`
+    );
+    const row = identity.rows[0];
+    if (!row || !row.version.startsWith('17.') || row.database !== config.pgDatabase || row.addr !== config.pgHost || Number(row.port) !== config.pgPort || row.listen !== config.pgHost) {
+      throw new StorageItConfigError('connected server is not the isolated PostgreSQL 17 cluster');
+    }
+    // Two test files apply this schema at once. The lock keeps CREATE OR REPLACE from colliding.
+    await client.query('SELECT pg_advisory_lock($1)', [874213]);
+    await client.query(`
+      CREATE SCHEMA IF NOT EXISTS raw;
+      DO $$ BEGIN
+        IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon') THEN
+          CREATE ROLE anon NOLOGIN;
+        END IF;
+        IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'authenticated') THEN
+          CREATE ROLE authenticated NOLOGIN;
+        END IF;
+      END $$;
+    `);
+    for (const file of SCHEMA_FILES) {
+      psql(config, ['-f', path.join(repoRoot, file)]);
+    }
+    await client.query(`SELECT set_config('storage_it.ingest_password', $1, false)`, [config.pgIngestPassword]);
+    await client.query(`
+      DO $$
+      DECLARE
+        ingest_password text := current_setting('storage_it.ingest_password');
+      BEGIN
+        IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'court_context_ingest') THEN
+          EXECUTE format(
+            'CREATE ROLE court_context_ingest LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS NOINHERIT NOREPLICATION PASSWORD %L',
+            ingest_password
+          );
+        ELSE
+          EXECUTE format('ALTER ROLE court_context_ingest PASSWORD %L', ingest_password);
+        END IF;
+        IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'storage_it_noread') THEN
+          CREATE ROLE storage_it_noread NOLOGIN NOSUPERUSER;
+        END IF;
+      END $$;
+    `);
+    await client.query(`SELECT set_config('storage_it.ingest_password', '', false)`);
+    await client.query(`SELECT set_config('storage_it.retention_password', $1, false)`, [config.pgRetentionPassword]);
+    await client.query(`
+      DO $$
+      DECLARE
+        retention_password text := current_setting('storage_it.retention_password');
+      BEGIN
+        EXECUTE format('ALTER ROLE court_context_retention PASSWORD %L', retention_password);
+      END $$;
+    `);
+    await client.query(`SELECT set_config('storage_it.retention_password', '', false)`);
+    await client.query('GRANT USAGE ON SCHEMA raw, display TO court_context_ingest');
+    await client.query('GRANT SELECT, INSERT, UPDATE ON TABLE raw.acquisition_requests TO court_context_ingest');
+    await client.query('REVOKE DELETE ON TABLE raw.acquisition_requests FROM court_context_ingest');
+    await client.query('REVOKE ALL ON SCHEMA raw FROM storage_it_noread');
+    await client.query('REVOKE ALL ON TABLE raw.acquisition_requests FROM storage_it_noread');
+    await client.query('SELECT pg_advisory_unlock($1)', [874213]);
+  } finally {
+    await client.end();
+  }
+}
+
+export async function ensureStorageItBucket(config: StorageItConfig): Promise<S3Client> {
+  const client = createStorageItS3Client(config);
+  let exists = true;
+  try {
+    await client.send(new HeadBucketCommand({ Bucket: config.s3Bucket }));
+  } catch (err) {
+    const status = (err as { $metadata?: { httpStatusCode?: number } }).$metadata?.httpStatusCode;
+    const name = (err as { name?: string }).name;
+    if (status === 404 || name === 'NotFound' || name === 'NoSuchBucket') exists = false;
+    else throw err;
+  }
+  if (!exists) await client.send(new CreateBucketCommand({ Bucket: config.s3Bucket }));
+  await client.send(
+    new PutBucketVersioningCommand({
+      Bucket: config.s3Bucket,
+      VersioningConfiguration: { Status: 'Enabled' },
+    })
+  );
+  return client;
+}
