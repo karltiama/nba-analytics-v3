@@ -19,6 +19,12 @@ import { envelopeSha256 } from '@/lib/acquisition/envelope';
 
 export const ACQUISITION_RETENTION_DAYS = 14;
 export const ACQUISITION_DRY_RUN_BATCH_LIMIT = 25;
+export const ACQUISITION_RETENTION_MAX_BATCHES = 4;
+export const ACQUISITION_SCAN_PAGE_SIZE = 25;
+export const ACQUISITION_SCAN_MAX_PAGES = 8;
+export const ACQUISITION_SCAN_MAX_ROWS = 200;
+export const ACQUISITION_SCAN_MAX_MS = 5_000;
+export const ACQUISITION_SCAN_MAX_QUERIES = 8;
 
 /** Future deletes stay off. No environment variable can turn this on. */
 export const DESTRUCTIVE_ACQUISITION_RETENTION_ENABLED = false;
@@ -70,6 +76,50 @@ FROM (
   FROM raw.acquisition_requests
   ORDER BY request_started_at, request_id
   LIMIT $1
+) r
+`.trim();
+
+/**
+ * Oldest keyset page. $1/$2 are the previous (request_started_at, request_id).
+ * A blocked row stays in the table and is visible to the next execution,
+ * which starts again with a null cursor.
+ */
+export const ACQUISITION_RETENTION_SCAN_SQL = `
+SELECT r.request_id,
+       r.cursor_started_at,
+       r.request_started_at,
+       r.archive_status,
+       r.s3_key,
+       r.envelope_sha256,
+       r.body_sha256,
+       r.archived_at,
+       r.http_status,
+       r.parse_ok,
+       r.endpoint_family,
+       (
+         EXISTS (SELECT 1 FROM display.scoreboard_games g WHERE g.games_request_id = r.request_id OR g.box_request_id = r.request_id)
+         OR EXISTS (SELECT 1 FROM display.scoreboard_collector_state s WHERE s.last_games_request_id = r.request_id)
+         OR EXISTS (SELECT 1 FROM display.scoreboard_game_odds o WHERE o.request_id = r.request_id OR o.withdrawn_request_id = r.request_id)
+         OR EXISTS (SELECT 1 FROM display.scoreboard_odds_state st WHERE st.last_success_request_id = r.request_id)
+       ) AS pinned_by_foreign_key,
+       EXISTS (
+         SELECT 1 FROM raw.acquisition_requests child
+         WHERE child.parent_request_id = r.request_id
+       ) AS referenced_by_parent
+FROM (
+  SELECT request_id,
+         to_char(request_started_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_started_at,
+         request_started_at, archive_status, s3_key, envelope_sha256,
+         body_sha256, archived_at, http_status, parse_ok, endpoint_family
+  FROM raw.acquisition_requests
+  WHERE request_started_at IS NOT NULL
+    AND (
+      $1::text IS NULL
+      OR (to_char(request_started_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'), request_id)
+         > ($1::text, $2::text)
+    )
+  ORDER BY request_started_at, request_id
+  LIMIT $3
 ) r
 `.trim();
 

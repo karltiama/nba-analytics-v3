@@ -7,6 +7,7 @@ import { buildEnvelope, envelopeSha256 } from '@/lib/acquisition/envelope';
 import {
   ACQUISITION_DISPLAY_REFERENCES,
   ACQUISITION_DRY_RUN_SELECT_SQL,
+  ACQUISITION_RETENTION_SCAN_SQL,
   DESTRUCTIVE_ACQUISITION_RETENTION_ENABLED,
   authorizeAcquisitionDeletion,
   buildAcquisitionDryRunReport,
@@ -167,6 +168,9 @@ describe('acquisition retention dry-run', () => {
     expect(source).not.toMatch(/\bDELETE\s+FROM\b/i);
     expect(source).not.toMatch(/PutObject|DeleteObject|putIfAbsent/);
     expect(ACQUISITION_DRY_RUN_SELECT_SQL).not.toMatch(/\bDELETE\b/i);
+    expect(ACQUISITION_RETENTION_SCAN_SQL).toContain('SS.US"Z"\')');
+    expect(ACQUISITION_RETENTION_SCAN_SQL).toContain('request_id)\n         >');
+    expect(ACQUISITION_RETENTION_SCAN_SQL).not.toMatch(/\bDELETE\b/i);
     for (const [table, column] of ACQUISITION_DISPLAY_REFERENCES) {
       expect(ACQUISITION_DRY_RUN_SELECT_SQL).toContain(table);
       expect(ACQUISITION_DRY_RUN_SELECT_SQL).toContain(column);

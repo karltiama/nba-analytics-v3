@@ -6,7 +6,8 @@
  * raw.expire_acquisition_requests to lock and delete. The function commits
  * only the rows whose locked columns still match the manifest. After commit,
  * this process replays each deleted id from cold storage. A replay failure
- * stops later batches. There is no schedule and no production entry point.
+ * stops later batches. Production execute is a separate fail-closed target.
+ * There is no schedule.
  *
  * The gap that remains: S3 is not in the database transaction. Postgres never
  * opens a network connection to object storage, so there is no two-phase
@@ -24,7 +25,14 @@ import { verifyColdAcquisition } from '@/lib/acquisition/cold-verify';
 import { isIncompleteAcquisitionRecord, lookupAcquisitionRequest, type AcqLedgerLookupClient } from '@/lib/acquisition/ledger-lookup';
 import { resolveAcquisitionReplay } from '@/lib/acquisition/replay';
 import {
-  ACQUISITION_DRY_RUN_SELECT_SQL,
+  ACQUISITION_RETENTION_DAYS,
+  ACQUISITION_RETENTION_MAX_BATCHES,
+  ACQUISITION_RETENTION_SCAN_SQL,
+  ACQUISITION_SCAN_MAX_MS,
+  ACQUISITION_SCAN_MAX_PAGES,
+  ACQUISITION_SCAN_MAX_QUERIES,
+  ACQUISITION_SCAN_MAX_ROWS,
+  ACQUISITION_SCAN_PAGE_SIZE,
   classifyAcquisitionRequest,
   verifyAcquisitionContent,
   type AcquisitionRetentionCandidate,
@@ -35,6 +43,8 @@ import {
   suspectedCredential,
   type RetentionManifest,
 } from '@/lib/acquisition/retention-manifest';
+import { assertProductionRetentionExecute } from '@/lib/acquisition/retention-production';
+import { RetentionExecutionError } from '@/lib/acquisition/retention-production';
 import {
   STORAGE_BENCH_BUCKET,
   assertStorageBenchConfig,
@@ -43,12 +53,7 @@ import {
   type StorageItConfig,
 } from '@/lib/acquisition/storage-it';
 
-export class RetentionExecutionError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = 'RetentionExecutionError';
-  }
-}
+export { RetentionExecutionError };
 
 export type RetentionRunReport = {
   deletedIds: string[];
@@ -113,15 +118,28 @@ export async function runIsolatedAcquisitionRetention(input: {
   maxBatches?: number;
   batchSize?: number;
   onlyIds?: readonly string[];
+  target?: 'isolated' | 'production';
+  env?: NodeJS.ProcessEnv;
   beforeColdReplay?: (deletedIds: readonly string[]) => Promise<void>;
 }): Promise<RetentionRunReport> {
-  requireOptIn(input.config);
+  if (input.target === 'production') assertProductionRetentionExecute(input.config, input.env ?? process.env);
+  else requireOptIn(input.config);
   const batchSize = input.batchSize ?? 25;
   if (!Number.isInteger(batchSize) || batchSize < 1 || batchSize > 25) throw new RetentionExecutionError('batch_limit_exceeded');
   if (input.onlyIds && input.onlyIds.length > 25) throw new RetentionExecutionError('batch_limit_exceeded');
   const now = input.now ?? new Date();
   const maxBatches = input.maxBatches ?? 1;
+  if (!Number.isInteger(maxBatches) || maxBatches < 1 || maxBatches > ACQUISITION_RETENTION_MAX_BATCHES) {
+    throw new RetentionExecutionError('batch_limit_exceeded');
+  }
   const report: RetentionRunReport = { deletedIds: [], blocked: [], replayed: [], stopped: false, batches: 0 };
+  const cutoff = now.getTime() - ACQUISITION_RETENTION_DAYS * 24 * 60 * 60 * 1000;
+  let cursorAt: Date | string | null = null;
+  let cursorId: string | null = null;
+  let scanQueries = 0;
+  let scanRows = 0;
+  let scanPages = 0;
+  const scanStarted = Date.now();
   const coldLedger = { async getByRequestId() { return null; } };
   const hotLedger = {
     getByRequestId(id: string) {
@@ -130,12 +148,48 @@ export async function runIsolatedAcquisitionRetention(input: {
   };
 
   for (let batch = 0; batch < maxBatches; batch += 1) {
-    const selected = input.onlyIds
-      ? await input.reader.query(RETENTION_ID_SELECT_SQL, [input.onlyIds])
-      : await input.reader.query(ACQUISITION_DRY_RUN_SELECT_SQL, [25]);
     const items = [];
     let considered = 0;
+    let stopScan = false;
+    while (items.length < batchSize && !stopScan) {
+    if (
+      !input.onlyIds &&
+      (scanQueries >= ACQUISITION_SCAN_MAX_QUERIES ||
+        scanPages >= ACQUISITION_SCAN_MAX_PAGES ||
+        scanRows >= ACQUISITION_SCAN_MAX_ROWS ||
+        Date.now() - scanStarted >= ACQUISITION_SCAN_MAX_MS)
+    ) {
+      stopScan = true;
+      break;
+    }
+    const selected = input.onlyIds
+      ? await input.reader.query(RETENTION_ID_SELECT_SQL, [input.onlyIds])
+      : await input.reader.query(ACQUISITION_RETENTION_SCAN_SQL, [cursorAt, cursorId, ACQUISITION_SCAN_PAGE_SIZE]);
+    if (!input.onlyIds) {
+      scanQueries += 1;
+      scanPages += 1;
+    }
+    if (selected.rows.length === 0) {
+      stopScan = true;
+      break;
+    }
     for (const row of selected.rows) {
+      if (stopScan) break;
+      if (!input.onlyIds) {
+        cursorAt = String(row.cursor_started_at);
+        cursorId = String(row.request_id);
+        scanRows += 1;
+        const startedMs = row.request_started_at instanceof Date
+          ? row.request_started_at.getTime()
+          : Date.parse(String(row.request_started_at));
+        if (Number.isFinite(startedMs) && startedMs >= cutoff) {
+          stopScan = true;
+          break;
+        }
+        if (scanRows >= ACQUISITION_SCAN_MAX_ROWS || Date.now() - scanStarted >= ACQUISITION_SCAN_MAX_MS) {
+          stopScan = true;
+        }
+      }
       const requestId = String(row.request_id);
       if (report.deletedIds.includes(requestId)) continue;
       considered += 1;
@@ -212,7 +266,9 @@ export async function runIsolatedAcquisitionRetention(input: {
         continue;
       }
       items.push(retentionManifestItem(record, { ledgerSha256: canonical.sha256, coldKey: evidence.metadataKey, coldSha256: evidence.metadataSha256 ?? '' }));
-      if (items.length === batchSize) break;
+      if (items.length === batchSize || stopScan) break;
+    }
+    if (input.onlyIds || selected.rows.length < ACQUISITION_SCAN_PAGE_SIZE) stopScan = true;
     }
     if (items.length === 0) break;
     const manifest = buildRetentionManifest(items, now);

@@ -30,6 +30,17 @@ import type { ProviderGame, StatusSyncFetchPage, StatusSyncPageAcquisition } fro
 import type { StatusSyncQueryPlan } from './status-sync-query';
 import { statusSyncFetchErrorResult } from './status-sync-fetch';
 
+/** A later attempt may name a parent only after that parent row was inserted. */
+export function persistedParentRequestId(input: {
+  pendingRecorded: boolean;
+  replacementInserted: boolean;
+  requestId: string;
+  previous: string | null;
+}): string | null {
+  if (input.pendingRecorded || input.replacementInserted) return input.requestId;
+  return input.previous;
+}
+
 export const GAME_STATUS_SYNC_COLLECTOR = { name: 'game-status-sync', version: 'data2e1.v1' } as const;
 export const GAME_STATUS_SYNC_PROVIDER = 'balldontlie';
 export const GAME_STATUS_SYNC_LEAGUE = 'nba';
@@ -222,7 +233,6 @@ export function createAcquiringBdlFetch(
       } catch (err) {
         evidence.archiveStatuses.push('ARCHIVE_FAILED');
         evidence.blockedReason ??= `envelope_invalid: ${errText(err)}`;
-        parentRequestId = requestId;
         continue;
       }
 
@@ -258,7 +268,12 @@ export function createAcquiringBdlFetch(
         evidence.blockedReason ??= `ARCHIVE_FAILED (${outcome.reason})`;
       }
       if (ledgerError) evidence.blockedReason ??= `ledger_write_failed: ${ledgerError}`;
-      parentRequestId = requestId;
+      parentRequestId = persistedParentRequestId({
+        pendingRecorded,
+        replacementInserted: ledgerError == null,
+        requestId,
+        previous: parentRequestId,
+      });
     }
 
     const last = captures.at(-1);

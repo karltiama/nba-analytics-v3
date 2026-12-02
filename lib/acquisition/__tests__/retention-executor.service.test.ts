@@ -455,4 +455,53 @@ service('restricted retention executor', () => {
     const survivor = stopped.deletedIds[0] === doomed.id ? held.id : doomed.id;
     expect(await lookupAcquisitionRequest(owner, survivor)).not.toBeNull();
   }, 60_000);
+
+  it('deletes an eligible row behind a fully blocked oldest page and keeps those rows', async () => {
+    const now = new Date();
+    const blocked: string[] = [];
+    for (let i = 0; i < 25; i += 1) {
+      const id = `blocked-${i}-${randomUUID()}`;
+      blocked.push(id);
+      await owner.query(
+        `INSERT INTO raw.acquisition_requests (
+           request_id, pull_run_id, provider, league, endpoint_family, endpoint_path,
+           scope_kind, scope_id, page_index, attempt, request_started_at, transport_error,
+           archive_status, collector_name, collector_version
+         ) VALUES (
+           $1, 'run-blocked', 'balldontlie', 'nba', 'games', '/v1/games',
+           'date', '1971-01-01', 0, 1, $2, 'synthetic',
+           'pending', 'unit-test', 'storage-it'
+         )`,
+        [id, new Date(Date.parse('1971-01-01T00:00:00.000Z') + i * 1000).toISOString()]
+      );
+    }
+    const eligible = await seed('1971-01-01T00:00:30.000Z', '{"score":71}');
+    const report = await runIsolatedAcquisitionRetention({
+      config,
+      reader: owner,
+      retention,
+      store,
+      now,
+      maxBatches: 1,
+    });
+    expect(report.deletedIds).toContain(eligible.id);
+    expect(report.deletedIds.length).toBeLessThanOrEqual(25);
+    expect(report.stopped).toBe(false);
+    expect(report.replayed.some((row) => row.id === eligible.id)).toBe(true);
+    const again = await runIsolatedAcquisitionRetention({
+      config,
+      reader: owner,
+      retention,
+      store,
+      now,
+      maxBatches: 1,
+    });
+    expect(again.deletedIds).not.toContain(eligible.id);
+    expect(again.blocked.filter((row) => blocked.includes(row.id)).length).toBe(25);
+    const remaining = await owner.query<{ request_id: string }>(
+      'SELECT request_id FROM raw.acquisition_requests WHERE request_id = ANY($1::text[])',
+      [blocked]
+    );
+    expect(remaining.rows.map((row) => row.request_id).sort()).toEqual([...blocked].sort());
+  }, 60_000);
 });
