@@ -15,7 +15,7 @@ import {
   type LocalGameRow,
   type ProviderGame,
 } from '@/lib/games/status-sync';
-import { createAcquiringStatusSyncFetchPage, parseGamesPageBody } from '@/lib/games/status-sync-acquisition';
+import { createAcquiringStatusSyncFetchPage, parseGamesPageBody, persistedParentRequestId } from '@/lib/games/status-sync-acquisition';
 import { createPostgresGameStatusStore } from '@/lib/games/status-sync-db';
 import { planStatusSyncQuery } from '@/lib/games/status-sync-query';
 
@@ -515,6 +515,136 @@ describe('preseason boundary: game-status-sync never writes preseason', () => {
     const result = await h.runSync();
     expect(result.preseasonFenced).toBe(1);
     expect(h.store.rows.size).toBe(0);
+  });
+});
+
+describe('acquisition parent id', () => {
+  it('names a parent only after that ledger row exists', () => {
+    expect(persistedParentRequestId({
+      pendingRecorded: true,
+      replacementInserted: false,
+      requestId: 'parent',
+      previous: null,
+    })).toBe('parent');
+    expect(persistedParentRequestId({
+      pendingRecorded: false,
+      replacementInserted: true,
+      requestId: 'parent',
+      previous: 'older',
+    })).toBe('parent');
+    expect(persistedParentRequestId({
+      pendingRecorded: false,
+      replacementInserted: false,
+      requestId: 'missing',
+      previous: 'older',
+    })).toBe('older');
+  });
+
+  const body = () => page([game({ id: 501 })]);
+
+  async function attempts(input: {
+    newRequestId: () => string;
+    ledger?: ReturnType<typeof createMemoryAcqLedgerWriter>;
+    respond: Responder;
+  }) {
+    const ledger = input.ledger ?? createMemoryAcqLedgerWriter();
+    const fetchPage = createAcquiringStatusSyncFetchPage({
+      env: { ...LIVE_ENV, BDL_RATE_LIMIT_MAX_RETRIES: '1' },
+      apiKey: API_KEY,
+      archiveStore: new InMemoryAcqArchiveStore(),
+      ledger,
+      fetchImpl: async (url, init) => input.respond(url, init),
+      rateLimitStore: createMemoryLiveRateLimitStore(),
+      now: () => NOW,
+      newRequestId: input.newRequestId,
+      logger: { error: () => undefined },
+    });
+    const plan = planStatusSyncQuery({ targetSeason: 2026, now: NOW });
+    await fetchPage('https://api.balldontlie.io/v1/games?seasons%5B%5D=2026', {
+      plan,
+      pageIndex: 0,
+      cursor: null,
+      pullRunId: 'run-parent',
+    });
+    return [...ledger.rows.values()];
+  }
+
+  function retryThenOk(): Responder {
+    let http = 0;
+    return () => {
+      http += 1;
+      return http === 1 ? ok('{"error":"rate limited"}', 429, { 'retry-after': '1' }) : ok(body());
+    };
+  }
+
+  it('keeps a successful parent and points the next attempt at that row', async () => {
+    let n = 0;
+    const rows = await attempts({
+      newRequestId: () => `req-${++n}`,
+      respond: retryThenOk(),
+    });
+    expect(rows.map((row) => row.parent_request_id)).toEqual([null, 'req-1']);
+  });
+
+  it('does not persist a parent when envelope construction fails', async () => {
+    const ids = ['bad id', 'req-child'];
+    const rows = await attempts({
+      newRequestId: () => ids.shift() ?? 'req-extra',
+      respond: retryThenOk(),
+    });
+    expect(rows.map((row) => [row.request_id, row.parent_request_id])).toEqual([['req-child', null]]);
+  });
+
+  it('does not persist a parent when the parent ledger insert fails', async () => {
+    const ledger = createMemoryAcqLedgerWriter();
+    const original = ledger.insertRow.bind(ledger);
+    ledger.insertRow = async (row) => {
+      if (row.request_id === 'req-1') throw new Error('connection refused');
+      return original(row);
+    };
+    let calls = 0;
+    const rows = await attempts({
+      ledger,
+      newRequestId: () => `req-${++calls}`,
+      respond: retryThenOk(),
+    });
+    expect(rows.map((row) => [row.request_id, row.parent_request_id])).toEqual([['req-2', null]]);
+  });
+
+  it('keeps concurrent pages from naming a parent that the other page has not inserted', async () => {
+    let entered = 0;
+    let release: () => void = () => undefined;
+    const both = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const ledger = createMemoryAcqLedgerWriter();
+    const original = ledger.insertRow.bind(ledger);
+    ledger.insertRow = async (row) => {
+      entered += 1;
+      if (entered === 2) release();
+      await both;
+      return original(row);
+    };
+    let n = 0;
+    const fetchPage = createAcquiringStatusSyncFetchPage({
+      env: LIVE_ENV,
+      apiKey: API_KEY,
+      archiveStore: new InMemoryAcqArchiveStore(),
+      ledger,
+      fetchImpl: async () => ok(body()),
+      rateLimitStore: createMemoryLiveRateLimitStore(),
+      now: () => NOW,
+      newRequestId: () => `req-${++n}`,
+      logger: { error: () => undefined },
+    });
+    const plan = planStatusSyncQuery({ targetSeason: 2026, now: NOW });
+    await Promise.all([
+      fetchPage('https://api.balldontlie.io/v1/games?seasons%5B%5D=2026', { plan, pageIndex: 0, cursor: null, pullRunId: 'run-a' }),
+      fetchPage('https://api.balldontlie.io/v1/games?seasons%5B%5D=2026', { plan, pageIndex: 1, cursor: null, pullRunId: 'run-b' }),
+    ]);
+    const rows = [...ledger.rows.values()];
+    expect(rows).toHaveLength(2);
+    expect(rows.every((row) => row.parent_request_id == null)).toBe(true);
   });
 });
 
