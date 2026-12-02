@@ -18,14 +18,16 @@ import {
   STORAGE_RESERVATION_TABLE_NAME,
 } from '../../lib/ops/storage-reservation-dynamo';
 import {
+  PROPS_CONTROLLER_PHYSICAL_GROWTH_BOUND_BYTES,
   PROPS_CURRENT_ONLY_PHYSICAL_GROWTH_BOUND_BYTES,
   PROPS_MAX_ROWS_PER_GAME,
   PROPS_PULL_CONTROL_PHYSICAL_GROWTH_BOUND_BYTES,
 } from '../../lib/ops/storage-growth-bounds';
-import type { StoragePressure } from '../../lib/ops/storage-budget';
+import { CLUSTER_WARNING_BYTES, type StoragePressure } from '../../lib/ops/storage-budget';
 import { propsPublicationMode } from './src/env';
 
 export const PROPS_STORAGE_WRITER = 'player-props-worker';
+export const PROPS_CONTROLLER_WRITER = 'player-props-controller';
 
 export const PROPS_CURRENT_TABLES = [
   'analytics.player_props_current',
@@ -37,6 +39,12 @@ export const PROPS_S3_CONTROL_TABLES = [
   'raw.player_prop_game_runs',
   'raw.player_prop_pull_runs',
   'raw.player_prop_daily_attempts',
+] as const;
+
+/** Controller claim rows only. The worker reserves the provider-attempt table. */
+export const PROPS_CONTROLLER_TABLES = [
+  'raw.player_prop_pull_runs',
+  'raw.player_prop_game_runs',
 ] as const;
 
 export type PropsStorageMode = 'current_only' | 'halt';
@@ -105,12 +113,14 @@ async function admitPropsWrite(input: {
   reservations: StorageReservationStore;
   boundBytes: number;
   tables: readonly string[];
+  writerId?: string;
 }): Promise<PropsStorageDecision> {
   const invocationId = input.invocationId.trim();
+  const writerId = input.writerId ?? PROPS_STORAGE_WRITER;
   if (invocationId === '') return halt('props storage admission has no invocation id', 'unmeasured', input.boundBytes);
 
   const admission = await admitPersistentWrite({
-    writerId: PROPS_STORAGE_WRITER,
+    writerId,
     kind: 'current_board',
     invocationId,
     now: input.now,
@@ -126,7 +136,7 @@ async function admitPropsWrite(input: {
   try {
     const noted = await input.reservations.noteWriteIntent({
       invocationId,
-      writerId: PROPS_STORAGE_WRITER,
+      writerId,
       boundBytes: input.boundBytes,
       intentAt: input.now,
       inWrite: true,
@@ -175,6 +185,45 @@ export async function admitPropsS3Control(input: {
     ...input,
     boundBytes: PROPS_PULL_CONTROL_PHYSICAL_GROWTH_BOUND_BYTES,
     tables: PROPS_S3_CONTROL_TABLES,
+  });
+}
+
+/**
+ * One controller claim. The 350,000,000-byte operating target is tighter than the halt.
+ * Crossing either one refuses the claim. The bound stays the measured controller envelope.
+ */
+export async function admitPropsController(input: {
+  now: string;
+  invocationId: string;
+  measurement: AdmissionMeasurement;
+  reservations: StorageReservationStore;
+}): Promise<PropsStorageDecision> {
+  const boundBytes = PROPS_CONTROLLER_PHYSICAL_GROWTH_BOUND_BYTES;
+  const invocationId = input.invocationId.trim();
+  if (invocationId === '') return halt('props storage admission has no invocation id', 'unmeasured', boundBytes);
+  if (!input.reservations.readLedger) return halt('reservation ledger is unreadable', 'unmeasured', boundBytes);
+  const clusterBytes = input.measurement.clusterBytes;
+  if (
+    input.measurement.valid !== true ||
+    input.measurement.complete !== true ||
+    typeof clusterBytes !== 'number' ||
+    !Number.isSafeInteger(clusterBytes)
+  ) {
+    return halt('cluster measurement failed; refusing the write', 'unmeasured', boundBytes);
+  }
+  const seen = await input.reservations.readLedger();
+  const projected = clusterBytes + seen.ledger.protectedBytes + boundBytes;
+  if (!Number.isSafeInteger(projected) || projected >= CLUSTER_WARNING_BYTES) {
+    return halt('operating target leaves no room for the controller write', 'warning', boundBytes);
+  }
+  return admitPropsWrite({
+    now: input.now,
+    invocationId,
+    measurement: input.measurement,
+    reservations: input.reservations,
+    boundBytes,
+    tables: PROPS_CONTROLLER_TABLES,
+    writerId: PROPS_CONTROLLER_WRITER,
   });
 }
 
@@ -251,6 +300,39 @@ export async function admitPropsInvocation(input: {
   }
   const admit = propsPublicationMode(input.env) === 's3_current_board' ? admitPropsS3Control : admitPropsCurrentOnly;
   return admit({
+    now: admissionClock(input.now, measured.measuredAt),
+    invocationId: input.invocationId,
+    measurement: measured,
+    reservations,
+  });
+}
+
+export async function admitPropsControllerInvocation(input: {
+  env: NodeJS.ProcessEnv;
+  now: string;
+  invocationId: string;
+  measureCluster: () => Promise<AdmissionMeasurement>;
+  reservations?: StorageReservationStore;
+}): Promise<PropsStorageDecision> {
+  let reservations = input.reservations;
+  if (!reservations) {
+    const table = (input.env.STORAGE_RESERVATION_TABLE ?? '').trim();
+    if (table !== STORAGE_RESERVATION_TABLE_NAME || input.invocationId.trim() === '') {
+      return halt('storage reservation table is not configured', 'unmeasured', PROPS_CONTROLLER_PHYSICAL_GROWTH_BOUND_BYTES);
+    }
+    try {
+      reservations = createDynamoStorageReservationStore(new DynamoDBClient({}), table);
+    } catch {
+      return halt('storage reservation store is unavailable', 'unmeasured', PROPS_CONTROLLER_PHYSICAL_GROWTH_BOUND_BYTES);
+    }
+  }
+  let measured: AdmissionMeasurement;
+  try {
+    measured = await input.measureCluster();
+  } catch {
+    return halt('cluster measurement failed; refusing the write', 'unmeasured', PROPS_CONTROLLER_PHYSICAL_GROWTH_BOUND_BYTES);
+  }
+  return admitPropsController({
     now: admissionClock(input.now, measured.measuredAt),
     invocationId: input.invocationId,
     measurement: measured,
