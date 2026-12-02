@@ -567,10 +567,10 @@ export type PropsExplorerRow = {
   movement: PropsExplorerMovement | null;
   /**
    * Restoration rows use unavailable, empty, or calculated.
-   * The current board uses unavailable, insufficient, flat, odds_changed, or line_changed.
-   * flat is a verified unchanged market, not missing history.
+   * The current board uses unavailable, insufficient, flat, price_changed, odds_changed, or line_changed.
+   * flat means the American odds are unchanged. price_changed is a real price change under the significance line.
    */
-  movementAvailability?: 'unavailable' | 'empty' | 'calculated' | 'insufficient' | 'flat' | 'odds_changed' | 'line_changed';
+  movementAvailability?: 'unavailable' | 'empty' | 'calculated' | 'insufficient' | 'flat' | 'price_changed' | 'odds_changed' | 'line_changed';
   snapshotAt: string;
   marketContext: PropsMarketContext;
   lineLabel: string;

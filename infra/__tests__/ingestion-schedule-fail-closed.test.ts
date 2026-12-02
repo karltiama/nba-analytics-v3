@@ -109,7 +109,7 @@ describe('ingestion schedule activation configuration', () => {
     const src = read('infra/lambda.tf');
     const allowlist = src.match(/essential_ingestion_schedule_allowlist = toset\(\[([\s\S]*?)\]\)/);
     expect(allowlist?.[1].match(/"[a-z_]+"/g)?.sort()).toEqual(
-      ['"game_status_sync"', '"nightly"', '"scoreboard"'].sort()
+      ['"game_status_sync"', '"nightly"', '"player_props"', '"scoreboard"'].sort()
     );
     expect(src).toMatch(
       /nightly_schedule_state\s*=\s*contains\(local\.essential_ingestion_schedule_allowlist, "nightly"\) \? "ENABLED" : \(local\.ingestion_schedule_lock \? "DISABLED" : \(local\.family_schedule_enabled\.nightly \? "ENABLED" : "DISABLED"\)\)/
@@ -159,7 +159,7 @@ describe('ingestion schedule activation configuration', () => {
     const src = read('infra/lambda.tf');
     const block = resourceBlock(src, 'aws_lambda_event_source_mapping" "player_props_worker_queue');
     expect(block).toMatch(
-      /enabled\s*=\s*local\.ingestion_schedule_lock \? false : local\.family_schedule_enabled\.player_props/
+      /enabled\s*=\s*contains\(local\.essential_ingestion_schedule_allowlist, "player_props"\) \? true : \(local\.ingestion_schedule_lock \? false : local\.family_schedule_enabled\.player_props\)/
     );
   });
 });

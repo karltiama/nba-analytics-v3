@@ -39,12 +39,14 @@ variable "lambda_env" {
 # Master ingestion schedule switch (Step 13C.1)
 # Per-family enable_* flags / cron lists may still CREATE schedule resources.
 # This flag selects family Lambda mode values. It does not choose schedule state.
-# essential_ingestion_schedule_allowlist enables only nightly, scoreboard, and
-# game-status. ingestion_schedule_lock keeps every other ingestion schedule and
-# every queue mapping DISABLED. A tfvars flag cannot add a schedule name.
+# essential_ingestion_schedule_allowlist enables nightly, scoreboard,
+# game-status, and the five existing player-props schedules. The props queue
+# mapping follows that same allowlist name. ingestion_schedule_lock keeps every
+# other ingestion schedule and every other queue mapping DISABLED. A tfvars
+# flag cannot add a schedule name.
 # -----------------------------------------------------------------------------
 variable "live_ingestion_enabled" {
-  description = "Selects family Lambda mode values. It does not enable schedules. The essential allowlist keeps nightly, scoreboard, and game-status ENABLED. Every other ingestion schedule and every queue mapping stays DISABLED while ingestion_schedule_lock is true. Not a resource-creation flag."
+  description = "Selects family Lambda mode values. It does not enable schedules. The essential allowlist keeps nightly, scoreboard, game-status, and the five player-props schedules ENABLED, and enables the props queue mapping. Every other ingestion schedule and every other queue mapping stays DISABLED while ingestion_schedule_lock is true. Not a resource-creation flag."
   type        = bool
   default     = false
 }

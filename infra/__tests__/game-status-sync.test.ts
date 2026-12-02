@@ -209,7 +209,7 @@ describe('game-status-sync terraform (13I.2 creation boundary)', () => {
     expect(nightly).not.toMatch(/DATA_MODE\s*=\s*local\.family_schedule_enabled/);
     expect(lambdaTf).not.toMatch(/LIVE_INGESTION_ENABLED\s*=\s*var\.live_ingestion_enabled/);
     expect(lambdaTf).toMatch(
-      /enabled\s*=\s*local\.ingestion_schedule_lock \? false : local\.family_schedule_enabled\.player_props/
+      /enabled\s*=\s*contains\(local\.essential_ingestion_schedule_allowlist, "player_props"\) \? true : \(local\.ingestion_schedule_lock \? false : local\.family_schedule_enabled\.player_props\)/
     );
   });
 

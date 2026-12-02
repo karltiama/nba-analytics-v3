@@ -2,6 +2,8 @@
  * Line and price movement for a Props Explorer row. Client-safe (no db).
  * The relational path uses raw.player_prop_snapshots_v2. The current board path passes
  * the current archive plus the single previous archive named by the current pointer.
+ * On that path, openAt and openOddsAmerican are the immediately previous observation.
+ * They are not a sportsbook opening line and not necessarily the first Court Context observation.
  *
  * Two views:
  * - This exact line at this book: price when first seen vs now.
@@ -40,7 +42,7 @@ export type PropsExplorerMovement = {
   direction: 'toward' | 'away' | 'flat';
 };
 
-/** Implied-probability change, in probability units, below which a price move counts as flat. */
+/** Implied-probability change that counts as significant directional movement. Smaller American-odds changes stay visible as price changes. */
 export const PRICE_MOVE_THRESHOLD = 0.01;
 
 function iso(v: string | Date): string {
@@ -150,9 +152,20 @@ function fmtOdds(n: number | null): string {
  * Short label under the odds: the main-line move when there is one, else this line's price move.
  * "Line 20.5 → 19.5", "Opened −118", or null when nothing moved.
  */
-export type CurrentMovementAvailability = 'unavailable' | 'insufficient' | 'flat' | 'odds_changed' | 'line_changed';
+export type CurrentMovementAvailability =
+  | 'unavailable'
+  | 'insufficient'
+  | 'flat'
+  | 'price_changed'
+  | 'odds_changed'
+  | 'line_changed';
 
-/** Classify two current-board observations. A flat result keeps the movement object. */
+function americanOddsDiffer(movement: PropsExplorerMovement): boolean {
+  if (movement.points.length < 2) return false;
+  return movement.points[0]?.oddsAmerican !== movement.points[movement.points.length - 1]?.oddsAmerican;
+}
+
+/** Classify two current-board observations. Identical odds stay flat. A smaller price change stays in the object. */
 export function classifyCurrentMovement(movement: PropsExplorerMovement | null): {
   movement: PropsExplorerMovement | null;
   movementAvailability: Exclude<CurrentMovementAvailability, 'unavailable'>;
@@ -161,7 +174,12 @@ export function classifyCurrentMovement(movement: PropsExplorerMovement | null):
   if (movement.mainLineOpen != null && movement.mainLineNow != null && movement.mainLineOpen !== movement.mainLineNow) {
     return { movement, movementAvailability: 'line_changed' };
   }
-  if (movement.direction === 'flat') return { movement, movementAvailability: 'flat' };
+  if (movement.direction === 'flat') {
+    return {
+      movement,
+      movementAvailability: americanOddsDiffer(movement) ? 'price_changed' : 'flat',
+    };
+  }
   return { movement, movementAvailability: 'odds_changed' };
 }
 
@@ -172,6 +190,9 @@ export function movementLabel(m: PropsExplorerMovement | null | undefined): stri
   }
   if (m.impliedChange != null && Math.abs(m.impliedChange) >= PRICE_MOVE_THRESHOLD) {
     return `Opened ${fmtOdds(m.openOddsAmerican)}`;
+  }
+  if (m.points.length >= 2 && m.points[0]?.oddsAmerican !== m.points[m.points.length - 1]?.oddsAmerican) {
+    return `${fmtOdds(m.points[0]?.oddsAmerican ?? null)} → ${fmtOdds(m.points[m.points.length - 1]?.oddsAmerican ?? null)}`;
   }
   return null;
 }
@@ -191,7 +212,10 @@ export function movementSummary(m: PropsExplorerMovement | null | undefined, sid
   if (m.direction === 'away') {
     return `The market has moved away from ${label}: this number is better than at the open.`;
   }
-  return 'Little movement since the open.';
+  if (m.points.length >= 2 && m.points[0]?.oddsAmerican !== m.points[m.points.length - 1]?.oddsAmerican) {
+    return `The price changed from ${fmtOdds(m.points[0]?.oddsAmerican ?? null)} to ${fmtOdds(m.points[m.points.length - 1]?.oddsAmerican ?? null)}. That change is under the one-point significance line.`;
+  }
+  return 'The price is unchanged since the previous observation.';
 }
 
 export const MOVEMENT_TITLE =
