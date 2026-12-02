@@ -10,6 +10,9 @@ export const metadata: Metadata = {
 };
 
 export const runtime = 'nodejs';
+// The loader reads S3 when NBA_DATA_BUCKET is set. Request-time rendering keeps
+// that read out of `next build` prerender, including production builds with no AWS keys.
+export const dynamic = 'force-dynamic';
 
 export default async function PointsProxyStrategiesPage() {
   const result = await loadPointsProxyResearchLab();
