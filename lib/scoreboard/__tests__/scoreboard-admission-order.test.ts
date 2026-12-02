@@ -6,7 +6,7 @@ import { CLUSTER_HALT_BYTES } from '@/lib/ops/storage-budget';
 import { MemoryStorageReservationStore, type AdmissionMeasurement } from '@/lib/ops/storage-admission';
 import { SCOREBOARD_PHYSICAL_GROWTH_BOUND_BYTES } from '@/lib/ops/storage-growth-bounds';
 import { runLambdaScoreboard } from '@/lib/scoreboard/lambda';
-import { createMemoryScoreboardStore } from '@/lib/scoreboard/store';
+import { createMemoryScoreboardStore, createPgScoreboardStore } from '@/lib/scoreboard/store';
 import type { StoredScoreboardGame } from '@/lib/scoreboard/contract';
 
 const LIVE = {
@@ -165,8 +165,64 @@ function remember(store: ReturnType<typeof createMemoryScoreboardStore>, at: str
   store.gamesRequests.set('preseason', { at, requestId: 'prev' });
 }
 
+describe('scoreboard checked-out client', () => {
+  it('writes on the fenced client without connecting or releasing it', async () => {
+    const queries: string[] = [];
+    let released = false;
+    const client = {
+      async connect() {
+        throw new Error('Client has already been connected. You cannot reuse a client.');
+      },
+      release() {
+        released = true;
+      },
+      async query(sql: string) {
+        queries.push(sql);
+        return { rows: [] };
+      },
+    };
+    await expect(createPgScoreboardStore(client).upsertGames([])).resolves.toBe(0);
+    expect(queries).toEqual(['BEGIN', 'COMMIT']);
+    expect(released).toBe(false);
+  });
+});
+
 describe('scoreboard admission order', () => {
   const now = new Date('2026-12-02T23:00:00.000Z');
+
+  it('does not reserve while another scoreboard hold is active', async () => {
+    const h = harness(now);
+    const reserved = await h.reservations.reserve({
+      invocationId: 'previous',
+      writerId: 'scoreboard-collector',
+      operation: 'scoreboard',
+      boundBytes: SCOREBOARD_PHYSICAL_GROWTH_BOUND_BYTES,
+      roomBytes: SCOREBOARD_PHYSICAL_GROWTH_BOUND_BYTES,
+      measurementAt: FRESH,
+    });
+    expect(reserved.ok).toBe(true);
+    const result = await h.run();
+    expect(result).toMatchObject({ status: 'success', reason: 'another scoreboard reservation is still active', bdlRequests: 0 });
+    expect(h.fetch).not.toHaveBeenCalled();
+    expect(h.measureCluster).not.toHaveBeenCalled();
+    expect(h.reservations.snapshot().active['tick-1']).toBeUndefined();
+    expect(h.reservations.snapshot().active.previous?.boundBytes).toBe(SCOREBOARD_PHYSICAL_GROWTH_BOUND_BYTES);
+  });
+
+  it('retains the one reservation when the scoreboard write throws', async () => {
+    const h = harness(now);
+    h.store.upsertGames = async () => {
+      throw new Error('Client has already been connected. You cannot reuse a client.');
+    };
+    const result = await h.run();
+    expect(result.status).toBe('failed');
+    expect(result.reason).toContain('already been connected');
+    expect(h.reservations.snapshot().active['tick-1']).toBeDefined();
+    expect(h.reservations.snapshot().settled['tick-1']).toBeUndefined();
+    const second = await h.run({ invocationId: 'tick-2' });
+    expect(second).toMatchObject({ status: 'success', reason: 'another scoreboard reservation is still active' });
+    expect(h.reservations.snapshot().active['tick-2']).toBeUndefined();
+  });
 
   it('returns not_due before admission when capacity would refuse the tick', async () => {
     const h = harness(now);

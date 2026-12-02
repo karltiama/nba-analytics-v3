@@ -301,10 +301,7 @@ const UPSERT_GAME_SQL = `INSERT INTO display.scoreboard_games (${GAME_COLUMNS.ma
   WHERE display.scoreboard_games.last_observed_at <= excluded.last_observed_at
   RETURNING game_id`;
 
-async function withTransaction<T>(db: Queryable, fn: (q: Queryable) => Promise<T>): Promise<T> {
-  const connect = (db as { connect?: () => Promise<TxClient> }).connect;
-  if (typeof connect !== 'function') return fn(db);
-  const client = await connect.call(db);
+async function inTransaction<T>(client: Queryable, fn: (q: Queryable) => Promise<T>): Promise<T> {
   try {
     await client.query('BEGIN');
     const result = await fn(client);
@@ -317,6 +314,18 @@ async function withTransaction<T>(db: Queryable, fn: (q: Queryable) => Promise<T
       /* the original error is the one to surface */
     }
     throw err;
+  }
+}
+
+async function withTransaction<T>(db: Queryable, fn: (q: Queryable) => Promise<T>): Promise<T> {
+  const candidate = db as Queryable & { connect?: () => Promise<TxClient>; release?: () => void };
+  // A checked-out client already has connect() and release(). Calling connect() again is the
+  // pg 8.16 error "Client has already been connected." The fence owns that client's release.
+  if (typeof candidate.release === 'function') return inTransaction(candidate, fn);
+  if (typeof candidate.connect !== 'function') return fn(db);
+  const client = await candidate.connect();
+  try {
+    return await inTransaction(client, fn);
   } finally {
     client.release();
   }

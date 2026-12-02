@@ -225,6 +225,25 @@ export async function runLambdaScoreboard(deps: ScoreboardLambdaDeps = {}): Prom
       });
     }
 
+    if (deps.reservations?.readLedger) {
+      const seen = await deps.reservations.readLedger();
+      const currentId = deps.invocationId ?? '';
+      const otherScoreboardHold = Object.entries(seen.ledger.active).some(
+        ([id, hold]) => hold.writerId === SCOREBOARD_WRITER_ID && id !== currentId
+      );
+      if (otherScoreboardHold) {
+        return log({
+          job: 'scoreboard_collector',
+          status: 'success',
+          reason: 'another scoreboard reservation is still active',
+          bdlRequests: 0,
+          refused: decision.refused,
+          seasonTypes: [],
+          durationMs: Date.now() - startedMs,
+        });
+      }
+    }
+
     const admissionInput = await loadAdmission(deps, now);
     if (!admissionInput.ok) return failed(admissionInput.reason);
     const storage = admissionInput.storage;
@@ -317,7 +336,22 @@ export async function runLambdaScoreboard(deps: ScoreboardLambdaDeps = {}): Prom
           odds: createAcquiringBdlFetch(acqDeps, identity(SCOREBOARD_ODDS_FAMILY)),
         };
       }
-      const result = await runScoreboardCycle({ env, now: deps.now, store: cycleStore, fetch });
+      let result: ScoreboardCycleResult;
+      try {
+        result = await runScoreboardCycle({ env, now: deps.now, store: cycleStore, fetch });
+      } catch (error) {
+        await retainReservation(storage);
+        const reason = error instanceof Error && error.message.trim() !== '' ? error.message : 'scoreboard write failed';
+        return log({
+          job: 'scoreboard_collector',
+          status: 'failed',
+          reason,
+          bdlRequests: 0,
+          refused: [],
+          seasonTypes: [],
+          durationMs: Date.now() - startedMs,
+        });
+      }
       if (result.status !== 'success') {
         await retainReservation(storage);
         return log(result);
