@@ -1,9 +1,8 @@
 import { Pool, type QueryResult, type QueryResultRow } from 'pg';
+import { servingDatabaseUrl } from '@/lib/db/credential-mode';
+import { databaseSession } from '@/lib/db/session-context';
 
-const connectionString = process.env.SUPABASE_DB_URL?.trim();
-if (!connectionString) {
-  throw new Error('Missing SUPABASE_DB_URL environment variable');
-}
+const connectionString = servingDatabaseUrl();
 
 /** Match Lambdas (e.g. lambda/odds-pre-game-snapshot): trim avoids ENOTFOUND from stray newlines in host; SSL required for Supabase. */
 const useSupabaseSsl =
@@ -56,6 +55,10 @@ async function queryWithRetry<T extends QueryResultRow = any>(
   text: string,
   params?: any[]
 ): Promise<QueryResult<T>> {
+  const bound = databaseSession.getStore();
+  if (bound) {
+    return bound.query<T>(text, params);
+  }
   const maxAttempts = Number(process.env.DB_QUERY_MAX_ATTEMPTS ?? 2);
   let attempt = 1;
   while (true) {

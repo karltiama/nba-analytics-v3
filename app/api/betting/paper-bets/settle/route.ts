@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { requireBettingAuth } from '@/lib/auth/require-betting-auth';
 import { runPaperSettlement } from '@/lib/betting/paper-settle-runner';
+import { withVerifiedDatabaseUser } from '@/lib/db/session-context';
 
 /**
  * POST /api/betting/paper-bets/settle
@@ -12,7 +13,9 @@ export async function POST(request: NextRequest) {
   if (!gate.ok) return gate.response;
 
   try {
-    const out = await runPaperSettlement({ userId: gate.auth.userId });
+    const out = await withVerifiedDatabaseUser(gate.auth, () =>
+      runPaperSettlement({ userId: gate.auth.userId })
+    );
     return gate.withAuthCookies(
       NextResponse.json({
         ok: true,

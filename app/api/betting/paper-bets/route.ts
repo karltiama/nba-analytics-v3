@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { requireBettingAuth } from '@/lib/auth/require-betting-auth';
 import { queryOne } from '@/lib/db';
+import { withVerifiedDatabaseUser } from '@/lib/db/session-context';
 import { etCalendarDate, shouldBlockActivePaperBet } from '@/lib/betting/props-market-context';
 import {
   deleteOpenPaperBetForUser,
@@ -49,12 +50,14 @@ export async function GET(request: NextRequest) {
     const limit = Math.min(500, Math.max(1, parseInt(sp.get('limit') || '100', 10) || 100));
     const offset = Math.max(0, parseInt(sp.get('offset') || '0', 10) || 0);
 
-    const { bets, total } = await listPaperBetsForUser({
-      userId: gate.auth.userId,
-      status,
-      limit,
-      offset,
-    });
+    const { bets, total } = await withVerifiedDatabaseUser(gate.auth, () =>
+      listPaperBetsForUser({
+        userId: gate.auth.userId,
+        status,
+        limit,
+        offset,
+      })
+    );
 
     return gate.withAuthCookies(
       NextResponse.json({
@@ -102,22 +105,52 @@ export async function POST(request: NextRequest) {
     const gameId = toStrId(d.gameId);
     const playerId = toStrId(d.playerId);
 
-    const game = await queryOne<{ start_time: string | Date | null; status: string | null }>(
-      `SELECT start_time, status FROM analytics.games WHERE game_id = $1`,
-      [gameId]
-    );
-    if (!game) {
+    const placed = await withVerifiedDatabaseUser(gate.auth, async () => {
+      const game = await queryOne<{ start_time: string | Date | null; status: string | null }>(
+        `SELECT start_time, status FROM analytics.games WHERE game_id = $1`,
+        [gameId]
+      );
+      if (!game) return { error: 'missing-game' as const };
+      if (
+        shouldBlockActivePaperBet({
+          gameStartTime: game.start_time,
+          gameStatus: game.status,
+          todayEt: etCalendarDate(),
+        })
+      ) {
+        return { error: 'historical' as const };
+      }
+      return {
+        error: null,
+        bet: await insertPaperBetForUser({
+          userId: gate.auth.userId,
+          gameId,
+          playerId,
+          playerName: d.playerName ?? null,
+          sportsbook: d.sportsbook ?? null,
+          propType: d.propType ?? null,
+          marketType: d.marketType ?? null,
+          side: d.side ?? null,
+          lineValue: d.lineValue ?? null,
+          oddsAmerican: d.oddsAmerican ?? null,
+          impliedProbability: d.impliedProbability ?? null,
+          stakeUnits: d.stakeUnits,
+          ev: d.ev ?? null,
+          confidenceTier: d.confidenceTier ?? null,
+          calibrationVersion: d.calibrationVersion ?? null,
+          decisionSnapshotAt: d.decisionSnapshotAt,
+          modelProbability: d.modelProbability ?? null,
+          projection: d.projection ?? null,
+          evSelectedTrack: d.evSelectedTrack ?? null,
+        }),
+      };
+    });
+    if (placed.error === 'missing-game') {
       return gate.withAuthCookies(
         NextResponse.json({ error: 'Game not found', code: 'GAME_NOT_FOUND' }, { status: 404 })
       );
     }
-    if (
-      shouldBlockActivePaperBet({
-        gameStartTime: game.start_time,
-        gameStatus: game.status,
-        todayEt: etCalendarDate(),
-      })
-    ) {
+    if (placed.error === 'historical') {
       return gate.withAuthCookies(
         NextResponse.json(
           {
@@ -128,34 +161,11 @@ export async function POST(request: NextRequest) {
         )
       );
     }
-
-    const bet = await insertPaperBetForUser({
-      userId: gate.auth.userId,
-      gameId,
-      playerId,
-      playerName: d.playerName ?? null,
-      sportsbook: d.sportsbook ?? null,
-      propType: d.propType ?? null,
-      marketType: d.marketType ?? null,
-      side: d.side ?? null,
-      lineValue: d.lineValue ?? null,
-      oddsAmerican: d.oddsAmerican ?? null,
-      impliedProbability: d.impliedProbability ?? null,
-      stakeUnits: d.stakeUnits,
-      ev: d.ev ?? null,
-      confidenceTier: d.confidenceTier ?? null,
-      calibrationVersion: d.calibrationVersion ?? null,
-      decisionSnapshotAt: d.decisionSnapshotAt,
-      modelProbability: d.modelProbability ?? null,
-      projection: d.projection ?? null,
-      evSelectedTrack: d.evSelectedTrack ?? null,
-    });
-
-    if (!bet) {
+    if (!placed.bet) {
       return gate.withAuthCookies(NextResponse.json({ error: 'Insert failed' }, { status: 500 }));
     }
 
-    return gate.withAuthCookies(NextResponse.json({ bet }));
+    return gate.withAuthCookies(NextResponse.json({ bet: placed.bet }));
   } catch (error: unknown) {
     console.error('[paper-bets POST]', error);
     return gate.withAuthCookies(
@@ -184,7 +194,9 @@ export async function DELETE(request: NextRequest) {
       return gate.withAuthCookies(NextResponse.json({ error: 'Missing id' }, { status: 400 }));
     }
 
-    const deleted = await deleteOpenPaperBetForUser({ userId: gate.auth.userId, id });
+    const deleted = await withVerifiedDatabaseUser(gate.auth, () =>
+      deleteOpenPaperBetForUser({ userId: gate.auth.userId, id })
+    );
     if (!deleted) {
       return gate.withAuthCookies(NextResponse.json({ error: 'Open bet not found' }, { status: 404 }));
     }

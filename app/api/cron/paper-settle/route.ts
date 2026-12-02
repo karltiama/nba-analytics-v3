@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { authorizeCronRequest } from '@/lib/auth/cron-auth';
 import { runPaperSettlement } from '@/lib/betting/paper-settle-runner';
+import { databaseCredentialMode } from '@/lib/db/credential-mode';
+import { withSettlementDatabase } from '@/lib/db/settlement-db';
 import { runFeedSettlement } from '@/lib/feed/feed-store';
 import { readIngestionMode } from '@/lib/runtime/ingestion-mode';
 
@@ -41,7 +43,10 @@ export async function GET(request: NextRequest) {
   }
 
   try {
-    const out = await runPaperSettlement();
+    const out =
+      databaseCredentialMode() === 'restricted'
+        ? await withSettlementDatabase(() => runPaperSettlement())
+        : await runPaperSettlement();
     let feed: Awaited<ReturnType<typeof runFeedSettlement>> | { error: string };
     try {
       feed = await runFeedSettlement();
