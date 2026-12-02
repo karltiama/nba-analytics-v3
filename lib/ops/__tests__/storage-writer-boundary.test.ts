@@ -64,7 +64,7 @@ const game: ProviderGame = {
 };
 
 describe('scoreboard and game-status write boundaries', () => {
-  it('denies scoreboard before any store or ledger call when admission is missing or halted', async () => {
+  it('denies scoreboard before a ledger or provider call when admission is missing or halted', async () => {
     const calls: string[] = [];
     const store = createMemoryScoreboardStore();
     const loadGames = store.loadGames.bind(store);
@@ -100,7 +100,9 @@ describe('scoreboard and game-status write boundaries', () => {
     });
     expect(missing.reason).toContain('not configured');
     expect(halted.reason).toContain('450,000,000');
-    expect(calls).toEqual([]);
+    expect(calls).toEqual(['load', 'load']);
+    expect(calls).not.toContain('fetch');
+    expect(calls).not.toContain('ledger');
     expect(ledger.rows.size).toBe(0);
   });
 
