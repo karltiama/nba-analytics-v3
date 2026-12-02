@@ -147,6 +147,10 @@ export async function runAcquisitionRetentionEntry(input: {
   blockedReasons?: Record<string, number>;
   queries?: number;
   stopReason?: RetentionPlanStop;
+  deletedIds?: string[];
+  replayed?: RetentionRunReport['replayed'];
+  stopped?: boolean;
+  blockedItems?: RetentionRunReport['blocked'];
 }> {
   const env = input.env ?? process.env;
   const mode = acquisitionRetentionMode(env);
@@ -182,5 +186,14 @@ export async function runAcquisitionRetentionEntry(input: {
     target,
     env,
   });
-  return { status: 'executed', deleted: report.deletedIds.length, blocked: report.blocked.length, batches: report.batches };
+  return {
+    status: 'executed',
+    deleted: report.deletedIds.length,
+    blocked: report.blocked.length,
+    batches: report.batches,
+    deletedIds: report.deletedIds,
+    replayed: report.replayed,
+    stopped: report.stopped,
+    blockedItems: report.blocked,
+  };
 }
