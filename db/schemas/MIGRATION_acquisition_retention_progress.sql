@@ -98,13 +98,13 @@ BEGIN
 END;
 $fn$;
 
-ALTER FUNCTION raw.claim_acquisition_retention_progress(text, integer) OWNER TO court_context_retention_definer;
-ALTER FUNCTION raw.commit_acquisition_retention_progress(text, text, text) OWNER TO court_context_retention_definer;
-ALTER FUNCTION raw.release_acquisition_retention_progress(text) OWNER TO court_context_retention_definer;
-
 REVOKE ALL ON FUNCTION raw.claim_acquisition_retention_progress(text, integer) FROM PUBLIC, anon, authenticated, court_context_ingest;
 REVOKE ALL ON FUNCTION raw.commit_acquisition_retention_progress(text, text, text) FROM PUBLIC, anon, authenticated, court_context_ingest;
 REVOKE ALL ON FUNCTION raw.release_acquisition_retention_progress(text) FROM PUBLIC, anon, authenticated, court_context_ingest;
 GRANT EXECUTE ON FUNCTION raw.claim_acquisition_retention_progress(text, integer) TO court_context_retention;
 GRANT EXECUTE ON FUNCTION raw.commit_acquisition_retention_progress(text, text, text) TO court_context_retention;
 GRANT EXECUTE ON FUNCTION raw.release_acquisition_retention_progress(text) TO court_context_retention;
+
+ALTER FUNCTION raw.claim_acquisition_retention_progress(text, integer) OWNER TO court_context_retention_definer;
+ALTER FUNCTION raw.commit_acquisition_retention_progress(text, text, text) OWNER TO court_context_retention_definer;
+ALTER FUNCTION raw.release_acquisition_retention_progress(text) OWNER TO court_context_retention_definer;
