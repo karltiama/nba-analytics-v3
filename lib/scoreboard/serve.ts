@@ -18,6 +18,7 @@ import {
   type StoredTeamRecord,
 } from './contract';
 import { isScoreboardMarketServingEnabled, isScoreboardServingEnabled } from './flags';
+import { overlayConfirmedFinals, type ConfirmedFinalServing } from './analytics-final-serving';
 import { buildScoreboardResponse } from './response';
 import type { ScoreboardStore } from './store';
 
@@ -55,6 +56,8 @@ export async function serveScoreboard(input: {
   params: URLSearchParams;
   now: Date;
   store: () => ScoreboardStore;
+  /** One date query. Omitted in tests that only exercise the display store. A failure keeps the display rows. */
+  loadConfirmedFinals?: (date: string) => Promise<ConfirmedFinalServing[]>;
 }): Promise<ScoreboardHttpResult> {
   const noStore = { 'Cache-Control': 'no-store' };
   const serving = isScoreboardServingEnabled(input.env);
@@ -103,8 +106,18 @@ export async function serveScoreboard(input: {
       }
     }
     const coverage = await coverageFor(store, date, input.now);
+    const built = buildScoreboardResponse({ date, now: input.now, games, lines, odds, records });
+    let finals: ConfirmedFinalServing[] = [];
+    if (input.loadConfirmedFinals) {
+      try {
+        finals = await input.loadConfirmedFinals(date);
+      } catch {
+        finals = [];
+      }
+    }
     const body: ScoreboardResponseWithCoverage = {
-      ...buildScoreboardResponse({ date, now: input.now, games, lines, odds, records }),
+      ...built,
+      games: overlayConfirmedFinals(built.games, finals),
       coverage,
     };
     return {

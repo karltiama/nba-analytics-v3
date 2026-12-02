@@ -196,8 +196,10 @@ export type ScoreboardGame = {
   overtime_periods: number;
   home: ScoreboardTeam;
   visitor: ScoreboardTeam;
-  acquired_at: string;
-  last_changed_at: string;
+  /** Null when the card is an analytics final and no scoreboard observation exists. */
+  acquired_at: string | null;
+  /** Null when the card is an analytics final and no scoreboard observation exists. */
+  last_changed_at: string | null;
   stale: boolean;
   stale_reason: string | null;
   polling_state: ScoreboardPollingState;
@@ -208,6 +210,11 @@ export type ScoreboardGame = {
   };
   /** Optional, additive: absent when the game is not scheduled or no verified current quote exists. */
   market?: ScoreboardMarket;
+  /**
+   * Optional, additive. Absent means the row is the stored scoreboard observation.
+   * `analytics_final` is a confirmed analytics result, not a provider acquisition.
+   */
+  result_source?: 'analytics_final';
 };
 
 export type ScoreboardResponse = {
