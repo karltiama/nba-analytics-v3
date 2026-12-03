@@ -1,3 +1,9 @@
+/** Stored effective-field-goal ratios are 0–1. Product percentages are 0–100. */
+export function ratioPercent(ratio: number | null): number | null {
+  if (ratio == null) return null;
+  return ratio * 100;
+}
+
 /** Season makes divided by season attempts, as a 0–100 percentage. */
 export function countingPct(made: number | null, attempted: number | null): number | null {
   if (made == null || attempted == null || attempted <= 0) return null;

@@ -6,7 +6,7 @@ import {
   getTeamSeasonAverages,
   resolveAnalyticsTeamId,
 } from '@/lib/teams/analytics-queries';
-import { countingPct, netRating, trueShootingPct } from '@/lib/teams/analytics-metrics';
+import { countingPct, netRating, ratioPercent, trueShootingPct } from '@/lib/teams/analytics-metrics';
 import type { TeamInfo, TeamSeasonAverages } from '@/lib/teams/types';
 
 export type QuarterStrengths = {
@@ -54,7 +54,7 @@ function seasonStats(averages: TeamSeasonAverages | null) {
     pace: averages.avg_pace,
     fg_pct: countingPct(averages.avg_fgm, averages.avg_fga),
     three_pct: countingPct(averages.avg_3pm, averages.avg_3pa),
-    efg_pct: averages.avg_efg_pct,
+    efg_pct: ratioPercent(averages.avg_efg_pct),
     true_shooting_pct: trueShootingPct(pointsFor, averages.avg_fga, averages.avg_fta),
     offensive_rating: averages.avg_offensive_rating,
     defensive_rating: averages.avg_defensive_rating,
