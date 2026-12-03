@@ -6,10 +6,44 @@
 # functions.
 
 variable "historical_finalizer_database_url" {
-  description = "Pooler URL for court_context_finalizer_read. Leave empty until the canary. Do not commit the value."
+  description = "Session-mode pooler URL for court_context_finalizer_read (port 5432). Leave empty while dormant. Do not commit the value."
   type        = string
   default     = ""
   sensitive   = true
+}
+
+variable "historical_finalizer_activation" {
+  description = "When true, set HISTORICAL_FINALIZER=enabled for production scheduled operation."
+  type        = bool
+  default     = false
+}
+
+variable "historical_finalizer_execute_authorized" {
+  description = "When true with activation, set HISTORICAL_FINALIZER_EXECUTE=authorized and TARGET=production."
+  type        = bool
+  default     = false
+}
+
+variable "historical_finalizer_max_games" {
+  description = "Successful publications allowed per invocation. Controlled activation uses 1."
+  type        = number
+  default     = 1
+
+  validation {
+    condition     = var.historical_finalizer_max_games >= 1 && var.historical_finalizer_max_games <= 5
+    error_message = "historical_finalizer_max_games must be between 1 and 5."
+  }
+}
+
+variable "historical_finalizer_enabled_schedule" {
+  description = "At most one schedule to enable: empty, 02, 04, 06, 08, or backlog."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = contains(["", "02", "04", "06", "08", "backlog"], var.historical_finalizer_enabled_schedule)
+    error_message = "historical_finalizer_enabled_schedule must be empty or one of 02, 04, 06, 08, backlog."
+  }
 }
 
 data "archive_file" "historical_finalizer" {
@@ -183,10 +217,14 @@ resource "aws_lambda_function" "historical_finalizer" {
   environment {
     variables = merge(
       {
-        HISTORICAL_FINALIZER           = "disabled"
-        HISTORICAL_FINALIZER_MAX_GAMES = "5"
+        HISTORICAL_FINALIZER           = var.historical_finalizer_activation ? "enabled" : "disabled"
+        HISTORICAL_FINALIZER_MAX_GAMES = tostring(var.historical_finalizer_max_games)
         HISTORICAL_FINALIZER_BUCKET    = var.nba_data_bucket_name
       },
+      var.historical_finalizer_activation && var.historical_finalizer_execute_authorized ? {
+        HISTORICAL_FINALIZER_TARGET  = "production"
+        HISTORICAL_FINALIZER_EXECUTE = "authorized"
+      } : {},
       var.historical_finalizer_database_url == "" ? {} : {
         SUPABASE_DB_URL = var.historical_finalizer_database_url
       }
@@ -197,6 +235,19 @@ resource "aws_lambda_function" "historical_finalizer" {
     precondition {
       condition     = var.historical_finalizer_database_url == "" || can(regex("court_context_finalizer_read", var.historical_finalizer_database_url))
       error_message = "The historical finalizer database URL must use court_context_finalizer_read."
+    }
+    precondition {
+      condition = !var.historical_finalizer_activation || (
+        var.historical_finalizer_execute_authorized
+        && var.historical_finalizer_database_url != ""
+        && var.historical_finalizer_enabled_schedule != ""
+        && can(regex(":5432(/|\\?|$)", var.historical_finalizer_database_url))
+      )
+      error_message = "Activation requires execute authorization, a session-mode :5432 court_context_finalizer_read URL, and exactly one enabled schedule name."
+    }
+    precondition {
+      condition     = var.historical_finalizer_enabled_schedule == "" || var.historical_finalizer_activation
+      error_message = "A schedule cannot be enabled while historical_finalizer_activation is false."
     }
   }
 }
@@ -249,8 +300,8 @@ resource "aws_scheduler_schedule" "historical_finalizer_daily" {
   count                        = length(local.historical_finalizer_daily_hours)
   name                         = "court-context-historical-finalizer-${format("%02d", local.historical_finalizer_daily_hours[count.index])}"
   group_name                   = "default"
-  description                  = "Disabled daily historical finalizer pass at ${format("%02d", local.historical_finalizer_daily_hours[count.index])}:00 America/New_York. Five publications. Recent Final games only."
-  state                        = "DISABLED"
+  description                  = "Daily historical finalizer pass at ${format("%02d", local.historical_finalizer_daily_hours[count.index])}:00 America/New_York. Bounded publications. Recent Final games only."
+  state                        = var.historical_finalizer_enabled_schedule == format("%02d", local.historical_finalizer_daily_hours[count.index]) ? "ENABLED" : "DISABLED"
   schedule_expression          = "cron(0 ${local.historical_finalizer_daily_hours[count.index]} * * ? *)"
   schedule_expression_timezone = "America/New_York"
 
@@ -272,8 +323,8 @@ resource "aws_scheduler_schedule" "historical_finalizer_daily" {
 resource "aws_scheduler_schedule" "historical_finalizer_backlog" {
   name                         = "court-context-historical-finalizer-backlog"
   group_name                   = "default"
-  description                  = "Disabled backlog recovery for older Final games that already have a closing archive. It does not compete with the daily passes."
-  state                        = "DISABLED"
+  description                  = "Backlog recovery for older Final games that already have a closing archive. It does not compete with the daily passes."
+  state                        = var.historical_finalizer_enabled_schedule == "backlog" ? "ENABLED" : "DISABLED"
   schedule_expression          = "cron(0 11 * * ? *)"
   schedule_expression_timezone = "America/New_York"
 
@@ -290,4 +341,72 @@ resource "aws_scheduler_schedule" "historical_finalizer_backlog" {
       maximum_retry_attempts = 0
     }
   }
+}
+
+# Outcome visibility for controlled scheduled activation. Distinguishes published,
+# skipped, coverage gaps, ownership conflicts, and hard failures via structured logs.
+resource "aws_cloudwatch_log_metric_filter" "historical_finalizer_result" {
+  name           = "court-context-historical-finalizer-result"
+  log_group_name = "/aws/lambda/${aws_lambda_function.historical_finalizer.function_name}"
+  pattern        = "{ $.event = \"historical_finalizer_result\" }"
+
+  metric_transformation {
+    name      = "HistoricalFinalizerResult"
+    namespace = "CourtContext/HistoricalFinalizer"
+    value     = "1"
+  }
+}
+
+resource "aws_cloudwatch_log_metric_filter" "historical_finalizer_published" {
+  name           = "court-context-historical-finalizer-published"
+  log_group_name = "/aws/lambda/${aws_lambda_function.historical_finalizer.function_name}"
+  pattern        = "{ $.event = \"historical_finalizer_result\" && $.processed > 0 }"
+
+  metric_transformation {
+    name      = "HistoricalFinalizerPublished"
+    namespace = "CourtContext/HistoricalFinalizer"
+    value     = "1"
+  }
+}
+
+resource "aws_cloudwatch_log_metric_filter" "historical_finalizer_db_failure" {
+  name           = "court-context-historical-finalizer-db-failure"
+  log_group_name = "/aws/lambda/${aws_lambda_function.historical_finalizer.function_name}"
+  pattern        = "\"finalizer database failed at\""
+
+  metric_transformation {
+    name      = "HistoricalFinalizerDatabaseFailure"
+    namespace = "CourtContext/HistoricalFinalizer"
+    value     = "1"
+  }
+}
+
+resource "aws_cloudwatch_metric_alarm" "historical_finalizer_errors" {
+  alarm_name          = "court-context-historical-finalizer-errors"
+  alarm_description   = "historical-finalizer raised an unhandled Lambda error. That scheduled invocation failed before a structured result. Check CloudWatch logs for PropsArchiveError or database stage failures. A later OK only means no new error was counted."
+  namespace           = "AWS/Lambda"
+  metric_name         = "Errors"
+  dimensions          = { FunctionName = aws_lambda_function.historical_finalizer.function_name }
+  statistic           = "Sum"
+  period              = 300
+  evaluation_periods  = 1
+  threshold           = 1
+  comparison_operator = "GreaterThanOrEqualToThreshold"
+  treat_missing_data  = "notBreaching"
+  alarm_actions       = local.ingestion_alarm_actions
+}
+
+resource "aws_cloudwatch_metric_alarm" "historical_finalizer_db_failure" {
+  alarm_name          = "court-context-historical-finalizer-database-failure"
+  alarm_description   = "historical-finalizer logged a staged database failure. Connectivity, auth, lock, candidate query, or cleanup failed. Check the finalizer database stage log. A later OK only means this signal went quiet."
+  namespace           = "CourtContext/HistoricalFinalizer"
+  metric_name         = "HistoricalFinalizerDatabaseFailure"
+  statistic           = "Sum"
+  period              = 300
+  evaluation_periods  = 1
+  threshold           = 1
+  comparison_operator = "GreaterThanOrEqualToThreshold"
+  treat_missing_data  = "notBreaching"
+  alarm_actions       = local.ingestion_alarm_actions
+  depends_on          = [aws_cloudwatch_log_metric_filter.historical_finalizer_db_failure]
 }

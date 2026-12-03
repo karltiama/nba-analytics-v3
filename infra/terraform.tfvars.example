@@ -224,3 +224,12 @@ boxscore_lambda_env = {
 # every apply loads it; an apply without it removes the subscription. Confirm the AWS email within 3 days.
 # ingestion_alert_email = "alerts@example.com"
 
+# Historical finalizer controlled activation (R5D.5). Defaults keep the function dormant.
+# Pass the session-mode URL via TF_VAR_historical_finalizer_database_url (port 5432); do not commit it.
+# historical_finalizer_activation = true
+# historical_finalizer_execute_authorized = true
+# historical_finalizer_max_games = 1
+# historical_finalizer_enabled_schedule = "08"
+# historical_finalizer_database_url = "postgresql://court_context_finalizer_read.<project>:...@...pooler.supabase.com:5432/postgres"
+
+
