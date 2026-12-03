@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { InMemoryAcqArchiveStore, readArchivedEnvelope } from '@/lib/acquisition';
+import { createMemoryAcqLedgerWriter } from '@/lib/acquisition/ledger-pg';
 import { MemoryStorageReservationStore } from '@/lib/ops/storage-admission';
 import { CLUSTER_WARNING_BYTES } from '@/lib/ops/storage-budget';
 import {
@@ -1271,5 +1273,143 @@ describe('bounded statistical recovery', () => {
     expect(body.status).not.toBe('success');
     expect(h.urls.length).toBeLessThanOrEqual(4);
     expect(h.calls.some((call) => call.sql === 'commit')).toBe(false);
+  });
+
+  async function productionArchive(event: ReturnType<typeof manifest>, store = new InMemoryAcqArchiveStore()) {
+    const authorization = authorize(event);
+    const mod = await loadHandler({
+      ...LIVE,
+      PGS_NORMALIZED_STORAGE: '1',
+      STATISTICAL_RECOVERY_AUTHORIZATION: authorization,
+    });
+    const ledger = createMemoryAcqLedgerWriter();
+    const writesBeforeArchive: number[] = [];
+    mod.setRecoveryArchiveResourcesForTests({
+      ledger,
+      store: {
+        async putIfAbsent(input) {
+          writesBeforeArchive.push(inserts('analytics.games').length);
+          return store.putIfAbsent(input);
+        },
+        head: (key) => store.head(key),
+        get: (key, options) => store.get(key, options),
+      },
+    });
+    const before = new Date(Date.now() - 20_000).toISOString();
+    let reads = 0;
+    const reservations = new MemoryStorageReservationStore();
+    mod.setNightlyRunDepsForTests({
+      now: before,
+      invocationId: 'bounded-production-archive',
+      reservations,
+      measurementReader: { async get() { return null; } },
+      measureCluster: async () => {
+        reads += 1;
+        const observed = reads === 1 ? before : new Date().toISOString();
+        return {
+          clusterBytes: 1_000_000,
+          measuredAt: observed,
+          source: 'test',
+          valid: true,
+          complete: true,
+          databaseObservedAt: observed,
+        };
+      },
+    });
+    return { mod, store, ledger, reservations, writesBeforeArchive };
+  }
+
+  it('builds the production archive and writes only after the captured responses verify', async () => {
+    const event = manifest([gameId]);
+    const { mod, store, ledger, reservations, writesBeforeArchive } = await productionArchive(event);
+    const response = await mod.handler(event);
+    const body = JSON.parse(response.body);
+    expect(response.statusCode).toBe(200);
+    expect(body.writesCommitted).toBe(true);
+    expect(body.reservationSettled).toBe(true);
+    expect(writesBeforeArchive.length).toBeGreaterThan(0);
+    expect(writesBeforeArchive.every((count) => count === 0)).toBe(true);
+    expect(body.archiveKeys).toEqual([...store.objects.keys()]);
+    expect(body.archiveKeys.some((key: string) => key.includes('/entity=acq_games/'))).toBe(true);
+    expect(body.archiveKeys.some((key: string) => key.includes('/entity=acq_stats/'))).toBe(true);
+    for (const key of body.archiveKeys as string[]) {
+      const envelope = await readArchivedEnvelope(store, key);
+      expect(envelope.collector).toEqual({ name: 'nightly-bdl-updater', version: 'bounded-recovery.v1' });
+      expect(envelope.identity.pull_run_id).toBe('bounded-production-archive');
+      expect(ledger.rows.get(envelope.identity.request_id)?.archive_status).toBe('archived');
+    }
+    const phase = h.calls.find((call) => call.sql.includes('season_phase'));
+    expect(phase?.values).toEqual([String(gameId), 'IST', 'provider_ist_stage']);
+    expect(h.calls.some((call) => /player_prop/i.test(call.sql))).toBe(false);
+    const settled = await reservations.readLedger();
+    expect(Object.keys(settled.ledger.active)).toEqual([]);
+  });
+
+  it('does not write when archive readback does not match the captured response', async () => {
+    const event = manifest([gameId]);
+    const inner = new InMemoryAcqArchiveStore();
+    const authorization = authorize(event);
+    const mod = await loadHandler({
+      ...LIVE,
+      PGS_NORMALIZED_STORAGE: '1',
+      STATISTICAL_RECOVERY_AUTHORIZATION: authorization,
+    });
+    mod.setRecoveryArchiveResourcesForTests({
+      ledger: createMemoryAcqLedgerWriter(),
+      store: {
+        putIfAbsent: (input) => inner.putIfAbsent(input),
+        async head(key) {
+          const found = await inner.head(key);
+          if (!found) return null;
+          return { metadata: { ...found.metadata, 'body-sha256': 'f'.repeat(64) } };
+        },
+        get: (key, options) => inner.get(key, options),
+      },
+    });
+    const before = new Date(Date.now() - 20_000).toISOString();
+    let reads = 0;
+    const reservations = new MemoryStorageReservationStore();
+    mod.setNightlyRunDepsForTests({
+      now: before,
+      invocationId: 'bounded-archive-mismatch',
+      reservations,
+      measurementReader: { async get() { return null; } },
+      measureCluster: async () => {
+        reads += 1;
+        const observed = reads === 1 ? before : new Date().toISOString();
+        return {
+          clusterBytes: 1_000_000,
+          measuredAt: observed,
+          source: 'test',
+          valid: true,
+          complete: true,
+          databaseObservedAt: observed,
+        };
+      },
+    });
+    const body = JSON.parse((await mod.handler(event)).body);
+    expect(body.writesCommitted).toBe(false);
+    expect(body.reason ?? body.rejected?.[0]?.detail ?? body.rejected?.[0]?.reason).toMatch(/readback_mismatch|archive/);
+    expect(inserts('analytics.games')).toEqual([]);
+    expect(body.reservationReleased).toBe(true);
+    const settled = await reservations.readLedger();
+    expect(Object.keys(settled.ledger.active)).toEqual([]);
+  });
+
+  it('still refuses execute when no production archive can be constructed', async () => {
+    const event = manifest([gameId]);
+    authorize(event);
+    const mod = await loadHandler({
+      ...LIVE,
+      PGS_NORMALIZED_STORAGE: '1',
+      STATISTICAL_RECOVERY_AUTHORIZATION: event.recovery.authorization,
+    });
+    const body = JSON.parse((await mod.handler(event)).body);
+    expect(body.status).toBe('rejected');
+    expect(body.reason).toBe('provider archive is not configured');
+    expect(body.writesCommitted).toBe(false);
+    expect(body.skippedProviderCalls).toBe(true);
+    expect(h.urls).toEqual([]);
+    expect(h.connects).toBe(0);
   });
 });

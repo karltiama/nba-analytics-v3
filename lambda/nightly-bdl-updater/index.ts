@@ -53,6 +53,13 @@ import {
   BOUNDED_RECOVERY_WRITER_ID,
   type RecoveryArchiver,
 } from './bounded-recovery';
+import { createPgAcqLedgerWriter } from '@/lib/acquisition/ledger-pg';
+import {
+  beginRecoveryCapture,
+  createProductionRecoveryArchive,
+  noteRecoveryResponse,
+} from './recovery-archive';
+export { setRecoveryArchiveResourcesForTests } from './recovery-archive';
 import { executeRecovery } from './recovery-execute';
 import {
   BDL_PLAYS_URL,
@@ -1614,14 +1621,19 @@ async function runPipeline(): Promise<PipelineResult> {
 }
 
 async function runRecovery(event: unknown, extras?: { grant?: unknown; archive?: RecoveryArchiver }) {
+  beginRecoveryCapture(nightlyDeps().invocationId);
   return executeRecovery({
     event,
     env: process.env,
     maxRetries: MAX_RETRIES,
     requestDelayMs: REQUEST_DELAY_MS,
     baseUrl: BDL_BASE,
-    fetchPage: (url, retries, onAttempt, onHttpAttempt, beforeHttpAttempt) =>
-      fetchWithRetry(url, retries, onAttempt, onHttpAttempt, beforeHttpAttempt),
+    fetchPage: async (url, retries, onAttempt, onHttpAttempt, beforeHttpAttempt) => {
+      const startedAt = new Date();
+      const response = await fetchWithRetry(url, retries, onAttempt, onHttpAttempt, beforeHttpAttempt);
+      await noteRecoveryResponse(url, response, startedAt);
+      return response;
+    },
     sleep: async (ms: number) => {
       await sleep(ms);
     },
@@ -1747,6 +1759,18 @@ async function runBoundedRecovery(event: unknown): Promise<{ statusCode: number;
       writesCommitted: false,
       skippedProviderCalls: true,
       admissionReason: 'normalized storage flag is required',
+    });
+  }
+  if (!boundedRecoveryArchive) {
+    boundedRecoveryArchive = createProductionRecoveryArchive({
+      env: process.env,
+      openLedger: () =>
+        createPgAcqLedgerWriter({
+          query: async (text, params) => {
+            const result = await pool.query(text, params ?? []);
+            return { rowCount: result.rowCount ?? null };
+          },
+        }),
     });
   }
   if (!boundedRecoveryArchive) {
