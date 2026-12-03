@@ -90,6 +90,10 @@ resource "aws_lambda_function" "nightly_bdl_updater" {
       condition     = can(regex("^postgres(ql)?://court_context_ingestion[.:]", local.nightly_database_url))
       error_message = "nightly_lambda_env.SUPABASE_DB_URL must use the court_context_ingestion login."
     }
+    precondition {
+      condition     = var.nba_data_bucket_name == "nba-analytics-data-260029269390" && trim(var.nba_raw_prefix, "/") == "raw"
+      error_message = "nightly recovery archive requires the existing raw acquisition bucket."
+    }
   }
 
   environment {
@@ -105,9 +109,38 @@ resource "aws_lambda_function" "nightly_bdl_updater" {
         BDL_RATE_LIMIT_WORKER     = "nightly-bdl-updater"
         PGS_NORMALIZED_STORAGE    = "1"
         STORAGE_RESERVATION_TABLE = aws_dynamodb_table.storage_admission.name
+        # Last merge wins over any shared map. Unset NBA_RAW_PREFIX keeps the
+        # acquisition key builder on its raw default, which is the IAM prefix.
+        NBA_DATA_BUCKET           = var.nba_data_bucket_name
       }
     )
   }
+}
+
+# Conditional PutObject (If-None-Match) and HeadObject readback for recovery.
+# HeadObject is authorized by s3:GetObject. No list, delete, or other prefix.
+resource "aws_iam_role_policy" "nightly_bdl_recovery_archive" {
+  count = var.nba_data_bucket_name != "" ? 1 : 0
+  name  = "${var.lambda_function_name}-recovery-archive"
+  role  = aws_iam_role.lambda_nightly_bdl_execution.id
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid    = "NightlyRecoveryAcquisitionArchive"
+        Effect = "Allow"
+        Action = [
+          "s3:PutObject",
+          "s3:GetObject"
+        ]
+        Resource = [
+          "arn:aws:s3:::${var.nba_data_bucket_name}/raw/source=balldontlie/league=nba/season=2026/entity=acq_games/*",
+          "arn:aws:s3:::${var.nba_data_bucket_name}/raw/source=balldontlie/league=nba/season=2026/entity=acq_stats/*"
+        ]
+      }
+    ]
+  })
 }
 
 # GetItem + conditional UpdateItem on the one admission ledger. No Scan, Delete, or second table.
