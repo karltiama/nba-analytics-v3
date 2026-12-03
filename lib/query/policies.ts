@@ -29,20 +29,76 @@ export const defaultQueryOptions = {
  * Recent Form strip — league-wide, slow SQL.
  * Fresh entries reuse without a network request; stale entries revalidate on
  * remount / focus while keeping previous data visible (no skeleton swap).
+ *
+ * keepPreviousData is only safe when the UI gates on matching `stat` (and
+ * treats isPlaceholderData as incompatible for season/date key changes).
  */
 export const recentFormQueryPolicy = {
   staleTime: 5 * MS.minute,
   gcTime: 30 * MS.minute,
   refetchOnWindowFocus: true,
-  /** Revalidate when stale on route return; skip when still fresh. */
   refetchOnMount: true,
   refetchInterval: false as const,
   retry: defaultQueryOptions.retry,
-  /** Stat / season key changes keep prior cards painted during background fetch. */
   placeholderData: keepPreviousData,
 } as const;
 
-/** Documented starting policies for future migrations (not all wired yet). */
+/**
+ * Scoreboard — lifecycle-aware interval is set per-query from live games.
+ * Do not keepPreviousData across dates (wrong slate under today's label).
+ */
+export const scoreboardQueryPolicy = {
+  staleTime: 15 * MS.second,
+  gcTime: 30 * MS.minute,
+  refetchOnWindowFocus: true,
+  refetchOnMount: true,
+  retry: defaultQueryOptions.retry,
+} as const;
+
+/** Injury / rest card context — source timestamps live in the payload. */
+export const scoreboardContextQueryPolicy = {
+  staleTime: 2 * MS.minute,
+  gcTime: 30 * MS.minute,
+  refetchOnWindowFocus: true,
+  refetchOnMount: true,
+  refetchInterval: false as const,
+  retry: defaultQueryOptions.retry,
+} as const;
+
+/**
+ * Stored odds overlay — client refresh ≥ 2 minutes (see stored-odds-refresh).
+ * Presentation freshness (45-minute quote window) is computed from payload times.
+ */
+export const storedOddsQueryPolicy = {
+  staleTime: 90 * MS.second,
+  gcTime: 30 * MS.minute,
+  refetchOnWindowFocus: true,
+  refetchOnMount: true,
+  refetchInterval: 120_000 as const,
+  retry: defaultQueryOptions.retry,
+} as const;
+
+/** Context Signals / insights — league-wide, independent of slate date. */
+export const insightsQueryPolicy = {
+  staleTime: 5 * MS.minute,
+  gcTime: 30 * MS.minute,
+  refetchOnWindowFocus: true,
+  refetchOnMount: true,
+  refetchInterval: false as const,
+  retry: defaultQueryOptions.retry,
+} as const;
+
+/** Bet Feed — account-scoped day list. */
+export const betFeedQueryPolicy = {
+  staleTime: 60 * MS.second,
+  gcTime: 30 * MS.minute,
+  refetchOnWindowFocus: true,
+  refetchOnMount: true,
+  refetchInterval: false as const,
+  retry: defaultQueryOptions.retry,
+} as const;
+
+/** Documented starting policies (client cache only). */
 export const plannedStaleTimes = {
   recentForm: 5 * MS.minute,
   seasonAverages: 15 * MS.minute,
@@ -54,4 +110,9 @@ export const plannedStaleTimes = {
   finalGameResults: 15 * MS.minute,
   immutableHistorical: 1 * MS.hour,
   userProfile: 5 * MS.minute,
+  scoreboard: 15 * MS.second,
+  scoreboardContext: 2 * MS.minute,
+  storedOdds: 90 * MS.second,
+  insights: 5 * MS.minute,
+  betFeed: 60 * MS.second,
 } as const;

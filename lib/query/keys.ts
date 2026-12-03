@@ -17,7 +17,34 @@ export const queryKeys = {
       ['cc', 'recent-form', 'strip', season, asOfEt, stat, limit] as const,
   },
 
-  /** Placeholder shapes for future migrations — do not wire unless needed. */
+  scoreboard: {
+    all: ['cc', 'scoreboard'] as const,
+    byDate: (dateEt: string) => ['cc', 'scoreboard', 'date', dateEt] as const,
+  },
+
+  scoreboardContext: {
+    all: ['cc', 'scoreboard-context'] as const,
+    byDate: (dateEt: string) => ['cc', 'scoreboard-context', 'date', dateEt] as const,
+  },
+
+  storedOdds: {
+    all: ['cc', 'stored-odds'] as const,
+    byDate: (dateEt: string, slateKey: string) =>
+      ['cc', 'stored-odds', 'date', dateEt, 'slate', slateKey] as const,
+  },
+
+  insights: {
+    all: ['cc', 'insights'] as const,
+    /** League-wide Context Signals — season isolates cache across season pin changes. */
+    recent: (season: string) => ['cc', 'insights', 'recent', season] as const,
+  },
+
+  betFeed: {
+    all: ['cc', 'bet-feed'] as const,
+    byDate: (userId: string, dateEt: string) =>
+      ['cc', 'bet-feed', 'user', userId, 'date', dateEt] as const,
+  },
+
   user: {
     all: ['cc', 'user'] as const,
     profile: (userId: string) => ['cc', 'user', 'profile', userId] as const,

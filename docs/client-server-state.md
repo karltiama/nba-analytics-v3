@@ -25,22 +25,32 @@ TanStack Query **does not** replace server-side caching or SQL optimization.
 Factories live in `lib/query/keys.ts`.
 
 - Prefix with `cc`.
-- League-wide Recent Form: `['cc', 'recent-form', 'strip', stat, limit]`.
-- Account-private data **must** include a user id segment when migrated later.
+- Recent Form: `['cc','recent-form','strip', season, asOfEt, stat, limit]`.
+- Scoreboard: `['cc','scoreboard','date', dateEt]`.
+- Scoreboard context (injury/rest): `['cc','scoreboard-context','date', dateEt]`.
+- Stored odds: `['cc','stored-odds','date', dateEt, 'slate', slateKey]`.
+- Insights: `['cc','insights','recent', season]`.
+- Bet Feed: `['cc','bet-feed','user', userId, 'date', dateEt]`.
+- Account-private data **must** include a user id segment.
 
 ## Freshness policies
 
-See `lib/query/policies.ts`.
+See `lib/query/policies.ts`. Client `staleTime` is **not** source-data freshness.
 
-- Defaults are conservative; feature hooks override.
-- Recent Form client: `staleTime` 5m, `gcTime` 30m, no interval polling, `refetchOnMount: false`, `refetchOnWindowFocus: true`.
-- **Query-cache freshness ≠ source-data freshness.** Always surface `through` / stale / market eligibility from the API payload independently of TanStack timestamps.
-- Do not extend market actionability via client cache.
+| Dataset | Client policy (summary) | Source freshness |
+|---|---|---|
+| Recent Form | 5m stale; remount revalidate when stale; `keepPreviousData` gated by UI | `through` / `stale` on payload |
+| Scoreboard | 15s stale; lifecycle `refetchInterval` | Collector timestamps; finals stop polling |
+| Card context | 2m stale; 5m interval while pregame | Injury `asOfLabel` / acquisition time |
+| Stored odds | ~90s stale; ≥2m interval | 45-minute quote actionability in presentation |
+| Insights | 5m stale | Through-date / coverage on payload |
+| Profile / Bet Feed | account-scoped; no public server cache | Auth every request |
 
 ## Auth and isolation
 
 - Protected routes still authenticate every HTTP request.
 - Shared **server** cache (`unstable_cache`) holds only league-wide strip/insights aggregates — never account fields. Auth runs **before** cache lookup.
+- Profile and feed SQL run under `withVerifiedDatabaseUser` so RLS sees `auth.uid()`.
 - On `SIGNED_OUT` / account change / Header sign-out: `clearBrowserQueryClient()`.
 - Do not persist the query cache to `localStorage` in this phase.
 - 401/4xx: no automatic retries (`policies.ts`).
@@ -49,21 +59,27 @@ See `lib/query/policies.ts`.
 
 - Module: `lib/betting/trending-strip-server.ts`.
 - TTL ≈ 300s via Next `unstable_cache`.
-- Keys include calc version, season, stat, bounded limit, ET day, max-age days.
-- Limitation: no ingestion-triggered invalidation yet — TTL + calc-version bumps. Documented; do not add infra solely for invalidation.
+- MISS Server-Timing includes `acquire`, `through`, `sql` (pool acquire vs SQL).
+- Limitation: no ingestion-triggered invalidation yet — TTL + calc-version bumps.
 
 ## Loading / errors
 
 - Skeleton only when no usable data for the **current** query key.
+- `keepPreviousData` / `isPlaceholderData`: never show previous-stat or previous-slate content under a new label (Recent Form requires `data.stat === selectedStat && !isPlaceholderData`).
 - Background refresh: keep content; show a subtle “Updating…” affordance.
-- Failed refresh: keep last valid result + original `through`; disclose failure.
-- Stat tabs: never display another tab’s numbers under the new label.
+- Failed refresh: keep last valid result; disclose failure.
+- Optional widgets (Bet Feed, insights) must not block the slate.
+
+## Dashboard consumers (PERF.4)
+
+Migrated: scoreboard, scoreboard context, stored odds, insights, Bet Feed, profile (Header/OnboardingGate), Recent Form (PERF.2/3).
+
+Not migrated (by design): AI slate briefing fetch, opening-night preview, Props Explorer surfaces.
 
 ## Migration guidance
 
 1. Add a typed hook under the feature (`use-trending-strip.ts` pattern).
 2. Use `queryKeys` + an explicit policy override.
-3. Keep auth on the API; consider shared `unstable_cache` only for league-wide payloads.
-4. Add auth-transition and cache-isolation tests for protected keys.
-
-First production consumer: Dashboard **Recent Form** (`TrendingPlayerStrip`). Do not migrate the whole app in one pass.
+3. Prefer eliminating redundant requests over adding concurrency.
+4. Keep auth on the API; consider shared `unstable_cache` only for league-wide payloads.
+5. Add auth-transition and cache-isolation tests for protected keys.
