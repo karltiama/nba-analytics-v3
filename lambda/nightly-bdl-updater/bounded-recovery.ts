@@ -40,10 +40,14 @@ export const BOUNDED_RECOVERY_TABLES = [
 
 const WRITE_GRANT = Symbol('bounded-statistical-recovery-write');
 
+/** Manual requests carry the environment authorization. Scheduled requests are built inside the handler. */
+export type RecoveryRequestOrigin = 'manual_authorization' | 'scheduled_reconciliation';
+
 export type BoundedRecoveryGrant = {
   readonly purpose: typeof WRITE_GRANT;
   readonly gameIds: readonly number[];
   readonly authorization: string;
+  readonly origin: RecoveryRequestOrigin;
 };
 
 export type RecoveryArchiveResult =
@@ -61,11 +65,15 @@ export function boundedRecoveryAuthorization(plan: Pick<RecoveryPlan, 'startDate
   return `bounded-statistical-recovery:${plan.startDate}:${plan.endDate}:${ids}`;
 }
 
-export function issueBoundedRecoveryGrant(plan: RecoveryPlan): BoundedRecoveryGrant {
+export function issueBoundedRecoveryGrant(
+  plan: RecoveryPlan,
+  origin: RecoveryRequestOrigin = 'manual_authorization'
+): BoundedRecoveryGrant {
   return {
     purpose: WRITE_GRANT,
     gameIds: [...plan.gameIds],
     authorization: boundedRecoveryAuthorization(plan),
+    origin,
   };
 }
 
