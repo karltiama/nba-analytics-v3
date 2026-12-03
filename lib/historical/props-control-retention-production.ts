@@ -21,6 +21,12 @@ export const PROPS_CONTROL_RETENTION_USER = `court_context_props_control_retenti
 export const PROPS_CONTROL_RETENTION_BUCKET = 'nba-analytics-data-260029269390';
 export const PROPS_CONTROL_COLD_PREFIX = 'ops-ledger/version=props-control-cold.v1/';
 export const PROPS_CONTROL_LOCK_KEY = 874211;
+/** Soft deadline under the 60s Lambda timeout for scheduled/manual execute. */
+export const PROPS_CONTROL_RETENTION_DEADLINE_MS = 50_000;
+
+export function propsControlRetentionScheduled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.PROPS_CONTROL_RETENTION_SCHEDULED === 'authorized';
+}
 
 export function propsControlRunnerMode(env: NodeJS.ProcessEnv = process.env): 'disabled' | 'plan' | 'execute' {
   if (
@@ -31,9 +37,37 @@ export function propsControlRunnerMode(env: NodeJS.ProcessEnv = process.env): 'd
     return 'execute';
   }
   if (env.PROPS_CONTROL_RETENTION_EXECUTE != null) return 'disabled';
+  if (env.PROPS_CONTROL_RETENTION_SCHEDULED != null && env.PROPS_CONTROL_RETENTION_SCHEDULED !== 'authorized') {
+    return 'disabled';
+  }
   if (env.PROPS_CONTROL_RETENTION !== 'plan') return 'disabled';
   if (env.PROPS_CONTROL_RETENTION_TARGET !== 'production') return 'disabled';
   return 'plan';
+}
+
+/** Reject invocation payloads that try to supply deletion candidates. */
+export function assertNoExternalPropsControlManifest(event: unknown): void {
+  if (event == null) return;
+  if (typeof event !== 'object' || Array.isArray(event)) {
+    throw new PropsControlRetentionError('external_manifest_rejected');
+  }
+  const body = event as Record<string, unknown>;
+  for (const key of [
+    'manifest',
+    'retentionManifest',
+    'deletionManifest',
+    'gameRuns',
+    'eligibleRuns',
+    'orphanPullRunIds',
+    'dailyAttemptDays',
+    'manifestSha256',
+    'selectionSha256',
+    'PROPS_CONTROL_RETENTION_MANIFEST_SHA256',
+  ]) {
+    if (Object.prototype.hasOwnProperty.call(body, key) && body[key] != null) {
+      throw new PropsControlRetentionError('external_manifest_rejected');
+    }
+  }
 }
 
 export function assertPropsControlDatabaseIdentity(connectionString: string): { user: string; host: string; port: number } {

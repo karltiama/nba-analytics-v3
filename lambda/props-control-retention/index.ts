@@ -1,7 +1,8 @@
 /**
  * Props control retention runner.
- * Plan is the only production mode in the current deployment.
- * The invocation event cannot grant execute authorization.
+ * Plan is the default. Scheduled execute requires PROPS_CONTROL_RETENTION_SCHEDULED=authorized
+ * on the function environment. Manual execute still requires a bound selection sha.
+ * The invocation event cannot grant authorization or supply a deletion manifest.
  * Database passwords stay in the connection string and are not written to the result.
  */
 import { S3Client } from '@aws-sdk/client-s3';
@@ -11,18 +12,49 @@ import {
   runPropsControlRetentionEntry,
 } from '../../lib/historical/props-control-retention-entry';
 import {
+  assertNoExternalPropsControlManifest,
   PROPS_CONTROL_RETENTION_BUCKET,
+  PROPS_CONTROL_RETENTION_DEADLINE_MS,
   PROPS_CONTROL_RETENTION_HOST,
   PROPS_CONTROL_RETENTION_PROJECT,
+  propsControlRetentionScheduled,
   propsControlRunnerMode,
+  PropsControlRetentionError,
 } from '../../lib/historical/props-control-retention-production';
 
 export function propsControlRetentionLambdaMode(env: NodeJS.ProcessEnv): 'disabled' | 'plan' | 'execute' {
   return propsControlRunnerMode(env);
 }
 
-export async function handler(_event?: unknown, _context?: unknown): Promise<Record<string, unknown>> {
+export { assertNoExternalPropsControlManifest, propsControlRetentionScheduled };
+
+export async function handler(event?: unknown, _context?: unknown): Promise<Record<string, unknown>> {
   const env = process.env;
+  const started = Date.now();
+  try {
+    assertNoExternalPropsControlManifest(event);
+  } catch (err) {
+    const reason = err instanceof PropsControlRetentionError ? err.message : 'external_manifest_rejected';
+    console.error(JSON.stringify({
+      event: 'props_control_retention_failure',
+      mode: 'disabled',
+      outcome: 'external_manifest_rejected',
+      reason,
+      durationMs: Date.now() - started,
+    }));
+    return {
+      status: 'blocked',
+      mode: 'disabled',
+      eligible: 0,
+      expired: 0,
+      preserved: 0,
+      reason,
+      outcome: 'external_manifest_rejected',
+      mutations: { database: 0, metadataExpired: 0, archivesModified: 0, historicalPublicationsChanged: 0 },
+      durationMs: Date.now() - started,
+    };
+  }
+
   const mode = propsControlRetentionLambdaMode(env);
   if (mode === 'disabled') {
     return {
@@ -31,6 +63,7 @@ export async function handler(_event?: unknown, _context?: unknown): Promise<Rec
       eligible: 0,
       expired: 0,
       preserved: 0,
+      outcome: 'disabled',
       mutations: { database: 0, metadataExpired: 0, archivesModified: 0, historicalPublicationsChanged: 0 },
     };
   }
@@ -44,6 +77,7 @@ export async function handler(_event?: unknown, _context?: unknown): Promise<Rec
       expired: 0,
       preserved: 0,
       reason: 'database_url_unapproved',
+      outcome: 'unconfigured',
       mutations: { database: 0, metadataExpired: 0, archivesModified: 0, historicalPublicationsChanged: 0 },
     };
   }
@@ -59,7 +93,6 @@ export async function handler(_event?: unknown, _context?: unknown): Promise<Rec
     statement_timeout: 15_000,
   });
   const client = await pool.connect();
-  const started = Date.now();
   try {
     const report = await runPropsControlRetentionEntry({
       env,
@@ -70,24 +103,31 @@ export async function handler(_event?: unknown, _context?: unknown): Promise<Rec
       },
       historicalStore: deps.historicalStore,
       getPullArchive: deps.getPullArchive,
-      // Plan never receives a cold store. Execute would construct one after an authorized env change.
       coldStore: mode === 'execute' ? deps.createColdStore() : undefined,
+      deadlineAt: mode === 'execute' ? started + PROPS_CONTROL_RETENTION_DEADLINE_MS : undefined,
     });
     const payload = {
       event: 'props_control_retention_result',
       ...report,
+      scheduled: propsControlRetentionScheduled(env),
       durationMs: Date.now() - started,
     };
     console.log(JSON.stringify({
       event: payload.event,
       status: payload.status,
       mode: payload.mode,
+      outcome: payload.outcome ?? null,
+      authorization: payload.authorization ?? null,
+      scheduled: payload.scheduled,
       eligible: payload.eligible,
       expired: payload.expired,
       preserved: payload.preserved,
       reason: payload.reason ?? null,
       expectedArchiveWorkload: payload.manifest?.expectedArchiveWorkload ?? null,
       expectedDeletionCounts: payload.manifest?.expectedDeletionCounts ?? null,
+      deletedGameRuns: payload.deletedGameRuns ?? null,
+      deletedOrphanPullRuns: payload.deletedOrphanPullRuns ?? null,
+      deletedDailyAttempts: payload.deletedDailyAttempts ?? null,
       exclusionReasons: payload.manifest?.exclusionReasons ?? payload.preservedReasons ?? null,
       mutations: payload.mutations,
       durationMs: payload.durationMs,
@@ -98,6 +138,7 @@ export async function handler(_event?: unknown, _context?: unknown): Promise<Rec
     console.error(JSON.stringify({
       event: 'props_control_retention_failure',
       mode,
+      outcome: 'database_failure',
       reason: message,
       durationMs: Date.now() - started,
     }));
@@ -108,6 +149,7 @@ export async function handler(_event?: unknown, _context?: unknown): Promise<Rec
       expired: 0,
       preserved: 0,
       reason: message,
+      outcome: 'database_failure',
       mutations: { database: 0, metadataExpired: 0, archivesModified: 0, historicalPublicationsChanged: 0 },
       durationMs: Date.now() - started,
     };

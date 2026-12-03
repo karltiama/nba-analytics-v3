@@ -10,10 +10,16 @@ import {
   runPropsControlRetentionEntry,
 } from '@/lib/historical/props-control-retention-entry';
 import {
+  assertPropsControlExecuteAuthorization,
+  propsControlSelectionSha256,
+} from '@/lib/historical/props-control-retention-manifest';
+import {
   PROPS_CONTROL_RETENTION_HOST,
   PROPS_CONTROL_RETENTION_ROLE,
   PROPS_CONTROL_RETENTION_USER,
+  assertNoExternalPropsControlManifest,
   assertPropsControlDatabaseIdentity,
+  propsControlRetentionScheduled,
   propsControlRunnerMode,
 } from '@/lib/historical/props-control-retention-production';
 import type { PropsObjectStore } from '@/lib/historical/props-observation-archive';
@@ -305,5 +311,173 @@ describe('props control retention production entry', () => {
     const roundTrip = decodePropsControlColdRecord(encodePropsControlColdRecord(record));
     expect(roundTrip.sha256).toBe(record.sha256);
     expect(roundTrip.gameId).toBe('99');
+  });
+
+  it('rejects externally supplied deletion manifests', () => {
+    expect(() => assertNoExternalPropsControlManifest(undefined)).not.toThrow();
+    expect(() => assertNoExternalPropsControlManifest({})).not.toThrow();
+    expect(() => assertNoExternalPropsControlManifest({ source: 'aws.events' })).not.toThrow();
+    expect(() => assertNoExternalPropsControlManifest({ manifest: { game_runs: [] } })).toThrow(/external_manifest_rejected/);
+    expect(() => assertNoExternalPropsControlManifest({ eligibleRuns: [] })).toThrow(/external_manifest_rejected/);
+    expect(() => assertNoExternalPropsControlManifest({ manifestSha256: 'a'.repeat(64) })).toThrow(/external_manifest_rejected/);
+  });
+
+  it('authorizes scheduled execute without a static sha and refuses a static sha when scheduled', () => {
+    expect(propsControlRetentionScheduled({ PROPS_CONTROL_RETENTION_SCHEDULED: 'authorized' })).toBe(true);
+    expect(assertPropsControlExecuteAuthorization({
+      PROPS_CONTROL_RETENTION_SCHEDULED: 'authorized',
+    }, 'a'.repeat(64))).toBe('scheduled');
+    expect(() => assertPropsControlExecuteAuthorization({
+      PROPS_CONTROL_RETENTION_SCHEDULED: 'authorized',
+      PROPS_CONTROL_RETENTION_MANIFEST_SHA256: 'b'.repeat(64),
+    }, 'a'.repeat(64))).toThrow(/refuses a static manifest sha/);
+    const selection = propsControlSelectionSha256({
+      gameRuns: [{
+        pullRunId: '1',
+        gameId: '10',
+        status: 'success',
+        archiveStatus: 'archived',
+        archiveKey: 'raw/k',
+        completedAt: '2026-01-01T00:00:00.000Z',
+      }],
+      orphanPullRunIds: [],
+      dailyAttemptDays: [],
+    });
+    expect(assertPropsControlExecuteAuthorization({
+      PROPS_CONTROL_RETENTION_MANIFEST_SHA256: selection,
+    }, selection)).toBe('manual');
+  });
+
+  it('runs scheduled production execute with an internally generated manifest', async () => {
+    const run = {
+      pull_run_id: '5',
+      game_id: '15',
+      status: 'success',
+      archive_status: 'archived',
+      archive_key: 'raw/source=balldontlie/league=nba/season=2026/entity=player_prop_snapshots/sched.json.gz',
+      completed_at: '2026-01-01T00:00:00.000Z',
+    };
+    const stub = queryStub([run]);
+    const original = stub.query;
+    stub.query = async (sql: string, params?: readonly unknown[]) => {
+      if (sql.includes('expire_props_control_retention')) {
+        return {
+          rows: [{
+            result: {
+              deleted_game_runs: 1,
+              deleted_orphan_pull_runs: 0,
+              deleted_daily_attempts: 0,
+            },
+          }],
+        };
+      }
+      return original(sql, params);
+    };
+    const cold = memoryColdStore();
+    const executed = await runPropsControlRetentionEntry({
+      env: {
+        PROPS_CONTROL_RETENTION: 'execute',
+        PROPS_CONTROL_RETENTION_EXECUTE: 'authorized',
+        PROPS_CONTROL_RETENTION_TARGET: 'production',
+        PROPS_CONTROL_RETENTION_SCHEDULED: 'authorized',
+      },
+      connectionString: PROD_URL,
+      query: stub.query,
+      historicallyPreservedGameIds: new Set(['15']),
+      activeGameIds: new Set(),
+      coldStore: cold,
+      getPullArchive: async () => Buffer.from('pull'),
+      skipSessionAssert: true,
+      skipLock: true,
+    });
+    expect(executed.status).toBe('executed');
+    expect(executed.authorization).toBe('scheduled');
+    expect(executed.outcome).toBe('expired');
+    expect(executed.deletedGameRuns).toBe(1);
+    expect(cold.puts).toBe(1);
+    expect(executed.retentionManifest?.game_runs).toHaveLength(1);
+  });
+
+  it('refuses scheduled execute when a static manifest sha is also present', async () => {
+    const stub = queryStub([{
+      pull_run_id: '6',
+      game_id: '16',
+      status: 'success',
+      archive_status: 'archived',
+      archive_key: 'raw/source=balldontlie/league=nba/season=2026/entity=player_prop_snapshots/k.json.gz',
+      completed_at: '2026-01-01T00:00:00.000Z',
+    }]);
+    const cold = memoryColdStore();
+    const blocked = await runPropsControlRetentionEntry({
+      env: {
+        PROPS_CONTROL_RETENTION: 'execute',
+        PROPS_CONTROL_RETENTION_EXECUTE: 'authorized',
+        PROPS_CONTROL_RETENTION_TARGET: 'production',
+        PROPS_CONTROL_RETENTION_SCHEDULED: 'authorized',
+        PROPS_CONTROL_RETENTION_MANIFEST_SHA256: 'c'.repeat(64),
+      },
+      connectionString: PROD_URL,
+      query: stub.query,
+      historicallyPreservedGameIds: new Set(['16']),
+      activeGameIds: new Set(),
+      coldStore: cold,
+      getPullArchive: async () => Buffer.from('pull'),
+      skipSessionAssert: true,
+      skipLock: true,
+    });
+    expect(blocked.status).toBe('blocked');
+    expect(blocked.outcome).toBe('unauthorized');
+    expect(cold.puts).toBe(0);
+  });
+
+  it('exhausts the soft deadline before cold archive and skips deletion', async () => {
+    const stub = queryStub([{
+      pull_run_id: '7',
+      game_id: '17',
+      status: 'success',
+      archive_status: 'archived',
+      archive_key: 'raw/source=balldontlie/league=nba/season=2026/entity=player_prop_snapshots/k.json.gz',
+      completed_at: '2026-01-01T00:00:00.000Z',
+    }]);
+    const cold = memoryColdStore();
+    const blocked = await runPropsControlRetentionEntry({
+      env: {
+        PROPS_CONTROL_RETENTION: 'execute',
+        PROPS_CONTROL_RETENTION_EXECUTE: 'authorized',
+        PROPS_CONTROL_RETENTION_TARGET: 'production',
+        PROPS_CONTROL_RETENTION_SCHEDULED: 'authorized',
+      },
+      connectionString: PROD_URL,
+      query: stub.query,
+      historicallyPreservedGameIds: new Set(['17']),
+      activeGameIds: new Set(),
+      coldStore: cold,
+      getPullArchive: async () => Buffer.from('pull'),
+      skipSessionAssert: true,
+      skipLock: true,
+      deadlineAt: Date.now() - 1,
+    });
+    expect(blocked.status).toBe('blocked');
+    expect(blocked.outcome).toBe('deadline_exhausted');
+    expect(cold.puts).toBe(0);
+    expect(stub.calls.some((sql) => /expire_props_control_retention/i.test(sql))).toBe(false);
+  });
+
+  it('unlocks the advisory lock after plan completes', async () => {
+    const stub = queryStub([]);
+    await runPropsControlRetentionEntry({
+      env: {
+        PROPS_CONTROL_RETENTION: 'plan',
+        PROPS_CONTROL_RETENTION_TARGET: 'production',
+      },
+      connectionString: PROD_URL,
+      query: stub.query,
+      historicallyPreservedGameIds: new Set(),
+      activeGameIds: new Set(),
+      getPullArchive: async () => Buffer.from('x'),
+      skipSessionAssert: true,
+    });
+    expect(stub.calls.some((sql) => sql.includes('pg_try_advisory_lock'))).toBe(true);
+    expect(stub.calls.some((sql) => sql.includes('pg_advisory_unlock'))).toBe(true);
   });
 });

@@ -118,3 +118,22 @@ export function assertManifestAuthorization(env: NodeJS.ProcessEnv, selectionSha
     throw new Error('props control execute manifest authorization mismatch');
   }
 }
+
+/**
+ * Manual canaries bind a static selection sha.
+ * Scheduled execution generates its own bounded manifest and refuses a static sha.
+ */
+export function assertPropsControlExecuteAuthorization(
+  env: NodeJS.ProcessEnv,
+  selectionSha256: string,
+): 'scheduled' | 'manual' {
+  const scheduled = env.PROPS_CONTROL_RETENTION_SCHEDULED === 'authorized';
+  if (scheduled) {
+    if ((env.PROPS_CONTROL_RETENTION_MANIFEST_SHA256 ?? '').trim() !== '') {
+      throw new Error('scheduled execution refuses a static manifest sha');
+    }
+    return 'scheduled';
+  }
+  assertManifestAuthorization(env, selectionSha256);
+  return 'manual';
+}

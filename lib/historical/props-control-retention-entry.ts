@@ -21,7 +21,7 @@ import {
   type PropsControlPreserveReason,
 } from '@/lib/historical/props-control-retention';
 import {
-  assertManifestAuthorization,
+  assertPropsControlExecuteAuthorization,
   buildPropsControlRetentionManifest,
   propsControlManifestSha256,
   propsControlSelectionSha256,
@@ -32,7 +32,9 @@ import {
   assertPropsControlSession,
   PROPS_CONTROL_LOCK_KEY,
   PROPS_CONTROL_RETENTION_BUCKET,
+  PROPS_CONTROL_RETENTION_DEADLINE_MS,
   PROPS_CONTROL_RETENTION_PORT,
+  propsControlRetentionScheduled,
   propsControlRunnerMode,
   PropsControlRetentionError,
 } from '@/lib/historical/props-control-retention-production';
@@ -109,6 +111,24 @@ export type PropsControlEntryResult = {
   deletedGameRuns?: number;
   deletedOrphanPullRuns?: number;
   deletedDailyAttempts?: number;
+  authorization?: 'scheduled' | 'manual';
+  outcome?:
+    | 'disabled'
+    | 'planned'
+    | 'no_eligible'
+    | 'expired'
+    | 'blocked_eligibility'
+    | 'archive_verification_failed'
+    | 'cold_archive_failed'
+    | 'lock_refusal'
+    | 'manifest_mismatch'
+    | 'stale_manifest'
+    | 'deadline_exhausted'
+    | 'database_failure'
+    | 'unauthorized'
+    | 'external_manifest_rejected'
+    | 'overlap'
+    | 'unconfigured';
   lockHeld?: boolean;
   mutations: {
     database: number;
@@ -264,11 +284,15 @@ export async function runPropsControlRetentionEntry(input: {
   connectionString?: string;
   skipSessionAssert?: boolean;
   skipLock?: boolean;
+  deadlineAt?: number;
 }): Promise<PropsControlEntryResult> {
   const env = input.env ?? process.env;
   const mode = env.PROPS_CONTROL_RETENTION_TARGET === 'production'
     ? propsControlRunnerMode(env)
     : propsControlMode(env);
+  const startedAt = Date.now();
+  const deadlineAt = input.deadlineAt
+    ?? (mode === 'execute' ? startedAt + PROPS_CONTROL_RETENTION_DEADLINE_MS : Number.POSITIVE_INFINITY);
 
   const emptyMutations = {
     database: 0,
@@ -284,6 +308,7 @@ export async function runPropsControlRetentionEntry(input: {
       eligible: 0,
       expired: 0,
       preserved: 0,
+      outcome: env.PROPS_CONTROL_RETENTION === 'execute' ? 'unauthorized' : 'disabled',
       mutations: emptyMutations,
     };
   }
@@ -315,6 +340,7 @@ export async function runPropsControlRetentionEntry(input: {
       expired: 0,
       preserved: 0,
       reason: 'unauthorized_execute',
+      outcome: 'unauthorized',
       mutations: emptyMutations,
     };
   }
@@ -331,6 +357,7 @@ export async function runPropsControlRetentionEntry(input: {
         expired: 0,
         preserved: 0,
         reason: 'advisory_lock',
+        outcome: 'lock_refusal',
         lockHeld: false,
         mutations: emptyMutations,
       };
@@ -416,6 +443,7 @@ export async function runPropsControlRetentionEntry(input: {
         preserved: planned.preserved,
         preservedReasons: planned.preservedReasons,
         manifest,
+        outcome: planned.eligible === 0 ? 'no_eligible' : 'planned',
         lockHeld,
         mutations: emptyMutations,
       };
@@ -467,6 +495,21 @@ export async function runPropsControlRetentionEntry(input: {
           expired: 0,
           preserved: planned.preserved,
           preservedReasons: planned.preservedReasons,
+          outcome: 'no_eligible',
+          authorization: propsControlRetentionScheduled(env) ? 'scheduled' : 'manual',
+          lockHeld,
+          mutations: emptyMutations,
+        };
+      }
+      if (Date.now() >= deadlineAt) {
+        return {
+          status: 'blocked',
+          mode: 'execute',
+          eligible: ready.length,
+          expired: 0,
+          preserved: planned.preserved,
+          reason: 'deadline_exhausted',
+          outcome: 'deadline_exhausted',
           lockHeld,
           mutations: emptyMutations,
         };
@@ -480,6 +523,7 @@ export async function runPropsControlRetentionEntry(input: {
           expired: 0,
           preserved: planned.preserved,
           reason: verified.reason ?? 'pull_archive_unverified',
+          outcome: 'archive_verification_failed',
           preservedReasons: planned.preservedReasons,
           lockHeld,
           mutations: emptyMutations,
@@ -491,22 +535,42 @@ export async function runPropsControlRetentionEntry(input: {
         orphanPullRunIds: side.parentChildDependencies.orphanPullRunIds,
         dailyAttemptDays: side.parentChildDependencies.dailyAttemptDays,
       });
+      let authorization: 'scheduled' | 'manual' = 'manual';
       if (env.PROPS_CONTROL_RETENTION_TARGET === 'production') {
         try {
-          assertManifestAuthorization(env, selectionSha);
+          authorization = assertPropsControlExecuteAuthorization(env, selectionSha);
         } catch (err) {
+          const message = err instanceof Error ? err.message : 'manifest_authorization_failed';
           return {
             status: 'blocked',
             mode: 'execute',
             eligible: ready.length,
             expired: 0,
             preserved: planned.preserved,
-            reason: err instanceof Error ? err.message : 'manifest_authorization_failed',
+            reason: message,
+            outcome: message.includes('mismatch') ? 'manifest_mismatch' : 'unauthorized',
             retentionManifestSha256: selectionSha,
             lockHeld,
             mutations: emptyMutations,
           };
         }
+      } else if (propsControlRetentionScheduled(env)) {
+        authorization = 'scheduled';
+      }
+
+      if (Date.now() >= deadlineAt) {
+        return {
+          status: 'blocked',
+          mode: 'execute',
+          eligible: ready.length,
+          expired: 0,
+          preserved: planned.preserved,
+          reason: 'deadline_exhausted',
+          outcome: 'deadline_exhausted',
+          authorization,
+          lockHeld,
+          mutations: emptyMutations,
+        };
       }
 
       let coldArchive: PropsControlEntryResult['coldArchive'];
@@ -520,8 +584,31 @@ export async function runPropsControlRetentionEntry(input: {
           expired: 0,
           preserved: planned.preserved,
           reason: err instanceof Error ? err.message : 'cold_archive_failed',
+          outcome: 'cold_archive_failed',
+          authorization,
           lockHeld,
           mutations: emptyMutations,
+        };
+      }
+
+      if (Date.now() >= deadlineAt) {
+        return {
+          status: 'blocked',
+          mode: 'execute',
+          eligible: ready.length,
+          expired: 0,
+          preserved: planned.preserved,
+          reason: 'deadline_exhausted',
+          outcome: 'deadline_exhausted',
+          coldArchive,
+          authorization,
+          lockHeld,
+          mutations: {
+            database: 0,
+            metadataExpired: 0,
+            archivesModified: coldArchive.created,
+            historicalPublicationsChanged: 0,
+          },
         };
       }
 
@@ -540,7 +627,9 @@ export async function runPropsControlRetentionEntry(input: {
           expired: 0,
           preserved: planned.preserved,
           reason: 'stale_manifest',
+          outcome: 'stale_manifest',
           coldArchive,
+          authorization,
           lockHeld,
           mutations: {
             database: 0,
@@ -594,6 +683,8 @@ export async function runPropsControlRetentionEntry(input: {
           deletedGameRuns,
           deletedOrphanPullRuns,
           deletedDailyAttempts,
+          authorization,
+          outcome: 'expired',
           lockHeld,
           mutations: {
             database: expired,
@@ -603,16 +694,23 @@ export async function runPropsControlRetentionEntry(input: {
           },
         };
       } catch (err) {
+        const message = err instanceof Error ? err.message : 'expire_failed';
         return {
           status: 'blocked',
           mode: 'execute',
           eligible: ready.length,
           expired: 0,
           preserved: planned.preserved,
-          reason: err instanceof Error ? err.message : 'expire_failed',
+          reason: message,
+          outcome: message.includes('stale') || message.includes('candidate_changed')
+            ? 'stale_manifest'
+            : message.includes('open_acquisition') || message.includes('active_game') || message.includes('unfinalized')
+              ? 'blocked_eligibility'
+              : 'database_failure',
           coldArchive,
           retentionManifest,
           retentionManifestSha256,
+          authorization,
           lockHeld,
           mutations: {
             database: 0,
