@@ -1,11 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
 
-vi.mock('@tanstack/react-query', () => {
+vi.mock('@tanstack/react-query', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@tanstack/react-query')>();
   const clear = vi.fn();
   class QueryClient {
     clear = clear;
   }
-  return { QueryClient };
+  return { ...actual, QueryClient };
 });
 
 describe('browser query cache isolation', () => {

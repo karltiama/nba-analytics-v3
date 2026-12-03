@@ -3,6 +3,8 @@
  * These are *client cache* TTLs, not provider/source-data freshness.
  */
 
+import { keepPreviousData } from '@tanstack/react-query';
+
 export const MS = {
   second: 1_000,
   minute: 60_000,
@@ -23,14 +25,21 @@ export const defaultQueryOptions = {
   },
 } as const;
 
-/** Recent Form strip — league-wide, slow SQL; reuse aggressively on the client. */
+/**
+ * Recent Form strip — league-wide, slow SQL.
+ * Fresh entries reuse without a network request; stale entries revalidate on
+ * remount / focus while keeping previous data visible (no skeleton swap).
+ */
 export const recentFormQueryPolicy = {
   staleTime: 5 * MS.minute,
   gcTime: 30 * MS.minute,
   refetchOnWindowFocus: true,
-  refetchOnMount: false,
+  /** Revalidate when stale on route return; skip when still fresh. */
+  refetchOnMount: true,
   refetchInterval: false as const,
   retry: defaultQueryOptions.retry,
+  /** Stat / season key changes keep prior cards painted during background fetch. */
+  placeholderData: keepPreviousData,
 } as const;
 
 /** Documented starting policies for future migrations (not all wired yet). */

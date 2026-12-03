@@ -5,6 +5,8 @@ import { queryKeys } from '@/lib/query/keys';
 import { recentFormQueryPolicy } from '@/lib/query/policies';
 import { fetchJson, QueryHttpError } from '@/lib/query/http';
 import type { TrendingStat } from '@/lib/betting/queries';
+import { getAnalyticsSeason } from '@/lib/season';
+import { etYmd } from '@/lib/games/status-sync-query';
 
 export type TrendingStripPlayerDto = {
   player_id: string;
@@ -33,8 +35,10 @@ export type TrendingStripResponse = {
 };
 
 export function useTrendingStrip(stat: TrendingStat, limit = 15) {
+  const season = getAnalyticsSeason();
+  const asOfEt = etYmd(new Date());
   return useQuery({
-    queryKey: queryKeys.recentForm.strip(stat, limit),
+    queryKey: queryKeys.recentForm.strip(stat, limit, season, asOfEt),
     queryFn: ({ signal }) =>
       fetchJson<TrendingStripResponse>(
         `/api/betting/players/trending-strip?stat=${encodeURIComponent(stat)}&limit=${limit}`,
