@@ -34,7 +34,7 @@ ORDER BY gr.completed_at, gr.pull_run_id, gr.game_id
 LIMIT $2
 `.trim();
 
-export function propsControlMode(env: NodeJS.ProcessEnv = process.env): 'disabled' | 'plan' | 'execute' {
+export function propsControlMode(env: Partial<NodeJS.ProcessEnv> = process.env): 'disabled' | 'plan' | 'execute' {
   if (env.PROPS_CONTROL_RETENTION === 'plan') {
     if (env.PROPS_CONTROL_RETENTION_EXECUTE != null) return 'disabled';
     return 'plan';
@@ -77,7 +77,7 @@ type Query = (sql: string, params?: readonly unknown[]) => Promise<{ rows: reado
  * finalizer pass (including backlog) can still discover required pulls.
  */
 export async function runPropsControlRetention(input: {
-  env?: NodeJS.ProcessEnv;
+  env?: Partial<NodeJS.ProcessEnv>;
   query: Query;
   /** Games with research and/or restoration publication ownership. */
   historicallyPreservedGameIds: ReadonlySet<string>;
