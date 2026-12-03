@@ -6,6 +6,7 @@
 import { query, queryOne } from '@/lib/db';
 import type { PlayerProfile, SeasonAverages, GameLog, PlayerRecentForm, PlayerVsOpponentHistory } from './types';
 import { minutesDecimalSql } from '@/lib/players/minutes-sql';
+import { playedCountingPredicate, recentWindows, type RecentWindows } from '@/lib/players/recent-windows';
 
 /**
  * Resolve a URL playerId to analytics player_id.
@@ -186,6 +187,8 @@ export async function getAnalyticsPlayerGames(
       AND g.status = 'Final'
       AND g.home_score IS NOT NULL
       AND g.away_score IS NOT NULL
+      AND ${playedCountingPredicate('l')}
+      AND (g.start_time IS NULL OR g.start_time <= now())
   `;
   const params: (string | number | null)[] = [playerId];
   let nextParam = 2;
@@ -194,7 +197,7 @@ export async function getAnalyticsPlayerGames(
     params.push(season);
     nextParam++;
   }
-  sql += ` ORDER BY l.game_date DESC, g.start_time DESC NULLS LAST LIMIT $${nextParam}`;
+  sql += ` ORDER BY g.start_time DESC NULLS LAST, l.game_date DESC NULLS LAST, l.game_id DESC LIMIT $${nextParam}`;
   params.push(limit);
 
   const rows = await query(sql, params);
@@ -324,6 +327,8 @@ const GAME_LOG_SELECT = `
     AND g.status = 'Final'
     AND g.home_score IS NOT NULL
     AND g.away_score IS NOT NULL
+    AND ${playedCountingPredicate('l')}
+    AND (g.start_time IS NULL OR g.start_time <= now())
 `;
 
 /**
@@ -348,7 +353,7 @@ export async function getPlayerRecentForm(
     WITH last_n AS (
       ${GAME_LOG_SELECT}
       ${seasonClause}
-      ORDER BY l.game_date DESC, g.start_time DESC NULLS LAST
+      ORDER BY g.start_time DESC NULLS LAST, l.game_date DESC NULLS LAST, l.game_id DESC
       LIMIT ${limitParam}
     )
     SELECT
@@ -380,6 +385,23 @@ export async function getPlayerRecentForm(
     avg_pra: Number(row.avg_pra ?? 0),
     avg_minutes: avgMin,
   };
+}
+
+/** Last 5, 10, and 20 played finals for the current season, newest start time first. */
+export async function getAnalyticsRecentForm(playerId: string, season?: string | null): Promise<RecentWindows> {
+  const { games } = await getAnalyticsPlayerGames(playerId, season ?? null, 20);
+  return recentWindows(
+    games.map((game) => ({
+      gameId: game.game_id,
+      startTime: game.start_time,
+      points: game.points,
+      rebounds: game.rebounds,
+      assists: game.assists,
+      minutes: game.minutes,
+      fieldGoalsMade: game.field_goals_made,
+      fieldGoalsAttempted: game.field_goals_attempted,
+    }))
+  );
 }
 
 /**

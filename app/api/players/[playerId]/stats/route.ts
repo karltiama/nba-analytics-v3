@@ -3,9 +3,9 @@ import {
   getPlayerSeasonStats,
   getPlayerPaceAdjustedStats,
   getPlayerUsageRate,
-  getPlayerRecentForm,
   getPlayerSplits,
 } from '@/lib/players/queries';
+import { getAnalyticsRecentForm, resolveAnalyticsPlayerId } from '@/lib/players/analytics-queries';
 import { query } from '@/lib/db';
 import { resolveTeamPageSeason } from '@/lib/teams/team-page-season';
 
@@ -50,11 +50,12 @@ export async function GET(
     const player = playerResult[0];
 
     // Get all stats in parallel
+    const analyticsPlayerId = await resolveAnalyticsPlayerId(playerId);
     const [seasonStats, paceAdjusted, usageRate, recentForm, splits] = await Promise.all([
       getPlayerSeasonStats(playerId, season),
       getPlayerPaceAdjustedStats(playerId, season),
       getPlayerUsageRate(playerId, season),
-      getPlayerRecentForm(playerId, season),
+      analyticsPlayerId ? getAnalyticsRecentForm(analyticsPlayerId, season) : Promise.resolve(null),
       getPlayerSplits(playerId, season),
     ]);
 

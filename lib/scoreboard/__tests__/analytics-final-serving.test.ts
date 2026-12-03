@@ -1,9 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import {
+  ANALYTICS_COUNTING_LINES_SQL,
+  ANALYTICS_RECORDS_BEFORE_DATE_SQL,
   CONFIRMED_FINALS_FOR_DATE_SQL,
+  applyAnalyticsRecords,
+  attachCountingBoxes,
   confirmedFinalFromRow,
   loadConfirmedFinalsForDate,
   overlayConfirmedFinals,
+  recordsBeforeDate,
   type ConfirmedFinalServing,
 } from '../analytics-final-serving';
 import { scoreboardGame } from '../fixtures';
@@ -297,5 +302,106 @@ describe('confirmed analytics finals on the scoreboard response', () => {
     expect(fallback[0].lifecycle).toBe('live');
     expect(fallback[0].home.score).toBe(49);
     expect(fallback[0].result_source).toBeUndefined();
+  });
+});
+
+describe('analytics records and counting boxes', () => {
+  it('counts regular and IST finals before the slate date and ignores the slate date itself', () => {
+    const finals = [
+      { season: 2026, phase: 'IST', etDate: '2026-11-13', homeTeamId: '19', awayTeamId: '15', homeScore: 111, awayScore: 142 },
+      { season: 2026, phase: 'REGULAR', etDate: '2026-11-14', homeTeamId: '19', awayTeamId: '8', homeScore: 108, awayScore: 116 },
+      { season: 2026, phase: 'preseason', etDate: '2026-10-12', homeTeamId: '19', awayTeamId: '8', homeScore: 80, awayScore: 90 },
+      { season: 2025, phase: 'REGULAR', etDate: '2026-04-12', homeTeamId: '19', awayTeamId: '8', homeScore: 100, awayScore: 90 },
+    ];
+    const enteringNov14 = recordsBeforeDate(finals, 2026, '2026-11-14');
+    expect(enteringNov14).toHaveLength(2);
+    expect(enteringNov14.find((row) => row.teamId === '15')).toEqual({ season: 2026, teamId: '15', wins: 1, losses: 0 });
+    expect(enteringNov14.find((row) => row.teamId === '19')).toEqual({ season: 2026, teamId: '19', wins: 0, losses: 1 });
+    const current = recordsBeforeDate(finals, 2026, '2026-12-02');
+    expect(current.find((row) => row.teamId === '19')).toEqual({ season: 2026, teamId: '19', wins: 0, losses: 2 });
+    expect(current.find((row) => row.teamId === '8')).toEqual({ season: 2026, teamId: '8', wins: 1, losses: 0 });
+    expect(ANALYTICS_RECORDS_BEFORE_DATE_SQL).toContain("in ('REGULAR', 'IST')");
+    expect(ANALYTICS_RECORDS_BEFORE_DATE_SQL).toContain('< $1::date');
+  });
+
+  it('replaces a stale display record and leaves preseason without one', async () => {
+    const store = createMemoryScoreboardStore();
+    const scheduled: StoredScoreboardGame = {
+      gameId: '21718240',
+      season: 2026,
+      seasonType: 'regular',
+      seasonTypeSource: 'request_season_type',
+      etDate: '2026-12-02',
+      scheduledTip: '2026-12-03T01:00:00.000Z',
+      lifecycle: 'scheduled',
+      providerStatus: null,
+      providerStatusState: null,
+      period: null,
+      clock: null,
+      overtimePeriods: 0,
+      homeTeamId: '19',
+      visitorTeamId: '14',
+      homeAbbr: 'NOP',
+      visitorAbbr: 'LAL',
+      homeName: 'Pelicans',
+      visitorName: 'Lakers',
+      homeScore: 0,
+      visitorScore: 0,
+      gamesRequestId: null,
+      firstObservedAt: OBSERVED,
+      lastObservedAt: OBSERVED,
+      lastChangedAt: OBSERVED,
+      terminalConfirmations: 0,
+      finalObservedAt: null,
+      pollingState: 'pending',
+      boxCompleteness: 'none',
+      boxRequestId: null,
+      boxObservedAt: null,
+      finalBoxAttempts: 0,
+    };
+    await store.upsertGames([scheduled]);
+    const served = await serveScoreboard({
+      env: { SCOREBOARD_SERVING_ENABLED: '1' },
+      params: new URLSearchParams('date=2026-12-02'),
+      now: new Date('2026-12-03T01:00:00.000Z'),
+      store: () => store,
+      loadAnalyticsRecords: async () => [
+        { season: 2026, teamId: '19', wins: 7, losses: 15 },
+        { season: 2026, teamId: '14', wins: 16, losses: 5 },
+      ],
+    });
+    const game = (served.body as { games: Array<{ home: { record?: { wins: number; losses: number } }; visitor: { record?: { wins: number; losses: number } } }> }).games[0];
+    expect(game.home.record).toEqual({ wins: 7, losses: 15 });
+    expect(game.visitor.record).toEqual({ wins: 16, losses: 5 });
+
+    const preseason = applyAnalyticsRecords(
+      [scoreboardGame({ game_id: '9001', lifecycle: 'scheduled', season_type: 'preseason', home: { record: { wins: 4, losses: 11 } } })],
+      [{ season: 2026, teamId: '5', wins: 7, losses: 15 }]
+    );
+    expect(preseason[0].home.record).toBeUndefined();
+  });
+
+  it('serves counting lines on a confirmed final and does not claim a provider-verified box', () => {
+    const overlaid = overlayConfirmedFinals(
+      [scoreboardGame({ game_id: '21718104', et_date: '2026-11-14', lifecycle: 'live', season_type: 'regular', box_score: { completeness: 'live_partial', acquired_at: OBSERVED, players: [{ playerId: 'old', teamId: '19', name: 'Live', min: '4', pts: 2, reb: 0, ast: 0, fgm: 1, fga: 2, fg3m: 0, fg3a: 1, ftm: 0, fta: 0, oreb: 0, dreb: 0 }] } })],
+      [finalFor('21718104', '2026-11-14', 108, 116)]
+    );
+    const games = attachCountingBoxes(overlaid, [
+      { gameId: '21718104', playerId: '1091338860', teamId: '19', name: 'Recovered Player', min: '32', pts: 21, reb: 5, ast: 4, fgm: 8, fga: 15, fg3m: 2, fg3a: 6, ftm: 3, fta: 4, oreb: 1, dreb: 4 },
+    ]);
+    expect(games[0].box_score.completeness).toBe('final_unverified');
+    expect(games[0].box_score.acquired_at).toBeNull();
+    expect(games[0].box_score.players).toEqual([
+      expect.objectContaining({ playerId: '1091338860', pts: 21, reb: 5, ast: 4 }),
+    ]);
+    expect(games[0].box_score.players[0]).not.toHaveProperty('period');
+    expect(ANALYTICS_COUNTING_LINES_SQL).toContain('analytics.player_game_logs');
+    expect(ANALYTICS_COUNTING_LINES_SQL).not.toContain('period');
+
+    const live = attachCountingBoxes(
+      [scoreboardGame({ game_id: '21718234', lifecycle: 'live', box_score: { completeness: 'live_partial', acquired_at: OBSERVED, players: [] } })],
+      []
+    );
+    expect(live[0].box_score.completeness).toBe('live_partial');
   });
 });

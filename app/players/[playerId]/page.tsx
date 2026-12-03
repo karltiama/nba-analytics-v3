@@ -8,28 +8,23 @@ import {
   getBBRefPlayerSeasonStats,
   getBBRefPlayerPaceAdjustedStats,
   getBBRefPlayerUsageRate,
-  getBBRefPlayerRecentForm,
-  getBBRefPlayerSplits,
   getBBRefPlayerGames,
 } from '@/lib/players/bbref-queries';
+import { getAnalyticsRecentForm, resolveAnalyticsPlayerId } from '@/lib/players/analytics-queries';
 import { resolveTeamPageSeason } from '@/lib/teams/team-page-season';
 import Link from 'next/link';
 
 async function getPlayerStats(playerId: string, season: string) {
-  const [seasonStats, paceAdjusted, usageRate, recentForm, splits] = await Promise.all([
+  const [seasonStats, paceAdjusted, usageRate] = await Promise.all([
     getBBRefPlayerSeasonStats(playerId, season),
     getBBRefPlayerPaceAdjustedStats(playerId, season),
     getBBRefPlayerUsageRate(playerId, season),
-    getBBRefPlayerRecentForm(playerId, season),
-    getBBRefPlayerSplits(playerId, season),
   ]);
 
   return {
     season_stats: seasonStats,
     pace_adjusted: paceAdjusted,
     usage_rate: usageRate,
-    recent_form: recentForm,
-    splits,
   };
 }
 
@@ -45,10 +40,12 @@ export default async function PlayerPage({
   const { season: seasonParam } = await searchParams;
   const { season, seasonLabel } = resolveTeamPageSeason({ selectedSeason: seasonParam });
 
-  const [player, statsData, gamesData] = await Promise.all([
+  const analyticsPlayerId = await resolveAnalyticsPlayerId(playerId);
+  const [player, statsData, gamesData, recentForm] = await Promise.all([
     getBBRefPlayerInfo(playerId),
     getPlayerStats(playerId, season),
     getBBRefPlayerGames(playerId, season, 20),
+    analyticsPlayerId ? getAnalyticsRecentForm(analyticsPlayerId, season) : Promise.resolve(null),
   ]);
 
   if (!player) {
@@ -64,7 +61,7 @@ export default async function PlayerPage({
     );
   }
 
-  const { season_stats, pace_adjusted, usage_rate, recent_form, splits } = statsData;
+  const { season_stats, pace_adjusted, usage_rate } = statsData;
   const { games } = gamesData;
 
   return (
@@ -77,7 +74,7 @@ export default async function PlayerPage({
           paceAdjusted={pace_adjusted}
           usageRate={usage_rate}
         />
-        <PlayerRecentForm recentForm={recent_form} seasonLabel={seasonLabel} />
+        <PlayerRecentForm recentForm={recentForm ?? {}} seasonLabel={seasonLabel} />
         <PlayerGameLogs games={games} seasonLabel={seasonLabel} />
       </div>
     </div>
