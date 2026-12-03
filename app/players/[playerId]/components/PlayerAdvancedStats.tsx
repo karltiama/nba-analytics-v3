@@ -1,5 +1,8 @@
+import { formatShootingRatioPercent } from '@/lib/players/stat-display';
+
 interface PlayerAdvancedStatsProps {
   seasonStats: {
+    /** Stored 0–1 ratios when present (same contract as season averages). */
     efg_pct?: number;
     ts_pct?: number;
   };
@@ -43,7 +46,7 @@ export function PlayerAdvancedStats({
             <div>
               <div className="text-sm text-zinc-600 dark:text-zinc-400">True Shooting %</div>
               <div className="text-xl font-bold">
-                {Number(seasonStats.ts_pct).toFixed(1)}%
+                {formatShootingRatioPercent(seasonStats.ts_pct)}
               </div>
               <div className="text-xs text-zinc-500 mt-1">
                 Accounts for 3s & FTs
@@ -54,7 +57,7 @@ export function PlayerAdvancedStats({
             <div>
               <div className="text-sm text-zinc-600 dark:text-zinc-400">Effective FG%</div>
               <div className="text-xl font-bold">
-                {Number(seasonStats.efg_pct).toFixed(1)}%
+                {formatShootingRatioPercent(seasonStats.efg_pct)}
               </div>
               <div className="text-xs text-zinc-500 mt-1">
                 Accounts for 3s

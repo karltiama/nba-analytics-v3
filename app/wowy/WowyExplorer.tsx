@@ -36,6 +36,7 @@ import {
 } from '@/lib/product-analytics/wowy-events';
 import { WowyResults } from './WowyResults';
 import { earlySeasonNotice } from '@/lib/wowy/season-default';
+import { formatWowySubjectIdentityLine } from '@/lib/wowy/subject-identity-label';
 
 type LoadState = 'idle' | 'loading' | 'ready' | 'empty' | 'error' | 'unavailable';
 
@@ -293,8 +294,10 @@ export function WowyExplorer({
             <div>
               <p className="text-base font-bold text-[#063f46]">{subject.fullName}</p>
               <p className="type-secondary">
-                {subject.position ?? 'Player'}
-                {selectedTeam ? ` · ${selectedTeam.abbreviation}` : ''}
+                {formatWowySubjectIdentityLine({
+                  position: subject.position,
+                  selectedStintAbbreviation: selectedTeam?.abbreviation ?? null,
+                })}
               </p>
             </div>
           </div>
@@ -396,8 +399,9 @@ export function WowyExplorer({
             </select>
             {selectedTeam ? (
               <p className="type-metadata">
-                Game-log coverage {selectedTeam.firstGameDate} to {selectedTeam.lastGameDate}. Not a verified trade
-                date.
+                Selected game-log stint {selectedTeam.abbreviation} ({selectedTeam.firstGameDate} to{' '}
+                {selectedTeam.lastGameDate}). Not a verified trade date, and not necessarily the player&apos;s current
+                roster team.
               </p>
             ) : null}
           </label>

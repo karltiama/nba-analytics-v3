@@ -10,32 +10,46 @@ import { playedCountingPredicate, recentWindows, type RecentWindows } from '@/li
 
 /**
  * Resolve a URL playerId to analytics player_id.
- * 1. Direct lookup in analytics.players
- * 2. Name-based match: public.players.player_id -> full_name -> analytics.players.player_id
- * 3. provider_id_map fallback
+ * Order is fail-closed and uses verified mappings only:
+ * 1. Direct analytics.players.player_id (BDL analytics id)
+ * 2. analytics.player_provider_ids NBA → entity → analytics player
+ * 3. provider_id_map balldontlie where internal_id is the NBA/shared id
+ *
+ * Does not guess from bare numeric ids. Ambiguous mappings return null.
+ * Does not read public.players (restricted website roles may lack grants → 500).
  */
 export async function resolveAnalyticsPlayerId(playerId: string): Promise<string | null> {
+  const trimmed = playerId.trim();
+  if (!trimmed) return null;
+
   const inAnalytics = await queryOne(
     `SELECT player_id FROM analytics.players WHERE player_id = $1`,
-    [playerId]
+    [trimmed]
   );
-  if (inAnalytics) return playerId;
+  if (inAnalytics) return trimmed;
 
-  const byName = await queryOne(
-    `SELECT ap.player_id FROM analytics.players ap
-     JOIN public.players pp ON pp.full_name = ap.full_name
-     WHERE pp.player_id = $1
-     LIMIT 1`,
-    [playerId]
+  const nbaMapped = await query<{ player_id: string }>(
+    `SELECT DISTINCT p.player_id::text AS player_id
+     FROM analytics.player_provider_ids nba
+     JOIN analytics.players p ON p.player_entity_id = nba.player_entity_id
+     WHERE nba.provider = 'nba'
+       AND nba.provider_player_id = $1
+       AND p.player_id IS NOT NULL`,
+    [trimmed]
   );
-  if (byName) return String(byName.player_id);
+  if (nbaMapped.length === 1) return String(nbaMapped[0]!.player_id);
+  if (nbaMapped.length > 1) return null;
 
-  const mapped = await queryOne(
-    `SELECT provider_id FROM provider_id_map
-     WHERE entity_type = 'player' AND provider = 'balldontlie' AND internal_id = $1`,
-    [playerId]
+  const mapped = await query<{ provider_id: string }>(
+    `SELECT DISTINCT provider_id::text AS provider_id
+     FROM provider_id_map
+     WHERE entity_type = 'player'
+       AND provider = 'balldontlie'
+       AND internal_id = $1`,
+    [trimmed]
   );
-  return mapped ? String(mapped.provider_id) : null;
+  if (mapped.length === 1) return String(mapped[0]!.provider_id);
+  return null;
 }
 
 export async function getAnalyticsPlayerInfo(playerId: string): Promise<PlayerProfile | null> {
@@ -400,6 +414,8 @@ export async function getAnalyticsRecentForm(playerId: string, season?: string |
       minutes: game.minutes,
       fieldGoalsMade: game.field_goals_made,
       fieldGoalsAttempted: game.field_goals_attempted,
+      threePointersMade: game.three_pointers_made,
+      freeThrowsAttempted: game.free_throws_attempted,
     }))
   );
 }
