@@ -1,25 +1,18 @@
 import { NextRequest, NextResponse } from 'next/server';
 import {
-  getPlayerSeasonStats,
-  getPlayerPaceAdjustedStats,
-  getPlayerUsageRate,
-  getPlayerSplits,
-} from '@/lib/players/queries';
-import { getAnalyticsRecentForm, resolveAnalyticsPlayerId } from '@/lib/players/analytics-queries';
-import { query } from '@/lib/db';
+  getAnalyticsPlayerInfo,
+  getAnalyticsPlayerSeasonStats,
+  getAnalyticsRecentForm,
+  resolveAnalyticsPlayerId,
+} from '@/lib/players/analytics-queries';
 import { resolveTeamPageSeason } from '@/lib/teams/team-page-season';
 
 /**
- * Player Detail Stats API
- * 
- * Returns:
- * - Player info
- * - Season totals and averages
- * - Recent form (L5, L10)
- * - Home/Away splits
- * 
+ * Player stats from current-season analytics logs.
+ * Pace, usage, and Basketball Reference splits are not served here.
+ *
  * Usage:
- *   GET /api/players/[playerId]/stats?season=2025
+ *   GET /api/players/[playerId]/stats?season=2026
  */
 
 export async function GET(
@@ -34,39 +27,27 @@ export async function GET(
     });
 
     // Get player info
-    const playerResult = await query(
-      `SELECT player_id, full_name, first_name, last_name, position, height, weight, dob, active
-       FROM players WHERE player_id = $1`,
-      [playerId]
-    );
-
-    if (playerResult.length === 0) {
-      return NextResponse.json(
-        { error: 'Player not found' },
-        { status: 404 }
-      );
-    }
-
-    const player = playerResult[0];
-
-    // Get all stats in parallel
     const analyticsPlayerId = await resolveAnalyticsPlayerId(playerId);
-    const [seasonStats, paceAdjusted, usageRate, recentForm, splits] = await Promise.all([
-      getPlayerSeasonStats(playerId, season),
-      getPlayerPaceAdjustedStats(playerId, season),
-      getPlayerUsageRate(playerId, season),
-      analyticsPlayerId ? getAnalyticsRecentForm(analyticsPlayerId, season) : Promise.resolve(null),
-      getPlayerSplits(playerId, season),
+    if (!analyticsPlayerId) {
+      return NextResponse.json({ error: 'Player not found' }, { status: 404 });
+    }
+    const [player, seasonStats, recentForm] = await Promise.all([
+      getAnalyticsPlayerInfo(analyticsPlayerId),
+      getAnalyticsPlayerSeasonStats(analyticsPlayerId, season),
+      getAnalyticsRecentForm(analyticsPlayerId, season),
     ]);
+    if (!player) {
+      return NextResponse.json({ error: 'Player not found' }, { status: 404 });
+    }
 
     return NextResponse.json({
       player,
       season,
       season_stats: seasonStats,
-      pace_adjusted: paceAdjusted,
-      usage_rate: usageRate,
+      pace_adjusted: null,
+      usage_rate: null,
       recent_form: recentForm,
-      splits,
+      splits: null,
     });
   } catch (error: any) {
     console.error('Error fetching player stats:', error);
