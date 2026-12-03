@@ -4,10 +4,19 @@ vi.mock('next/cache', () => ({
   unstable_cache: (fn: () => unknown) => fn,
 }));
 
-vi.mock('@/lib/db', () => ({
-  query: vi.fn(),
-  queryOne: vi.fn(),
-}));
+vi.mock('@/lib/db', () => {
+  const client = {
+    query: vi.fn(),
+    release: vi.fn(),
+  };
+  return {
+    query: vi.fn(),
+    queryOne: vi.fn(),
+    default: {
+      connect: vi.fn(async () => client),
+    },
+  };
+});
 
 vi.mock('@/lib/season', () => ({
   getAnalyticsSeason: () => '2026',
@@ -76,6 +85,7 @@ describe('trending strip server cache helpers', () => {
     expect(payload.stale).toBe(false);
     expect(payload.players).toHaveLength(1);
     expect(cacheStatus).toBe('BYPASS');
+    expect(stages.acquireMs).toBeGreaterThanOrEqual(0);
     expect(stages.throughMs).toBeGreaterThanOrEqual(0);
     expect(stages.stripSqlMs).toBeGreaterThanOrEqual(0);
     expect(getTrendingPlayersStrip).toHaveBeenCalledWith('pts', 15, expect.any(String));

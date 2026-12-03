@@ -16,6 +16,10 @@ vi.mock('@/lib/db', () => ({
   queryOne: vi.fn(),
 }));
 
+vi.mock('@/lib/db/session-context', () => ({
+  withVerifiedDatabaseUser: async (_auth: unknown, fn: () => unknown) => fn(),
+}));
+
 vi.mock('@/lib/feed/feed-store', () => ({
   countFeedPostsForDay: (...args: unknown[]) => countFeedPostsForDay(...args),
   insertFeedPost: (...args: unknown[]) => insertFeedPost(...args),
@@ -32,7 +36,7 @@ vi.mock('@/lib/betting/props-market-context', async () => {
 
 import { POST } from '@/app/api/betting/feed/route';
 
-const USER = '11111111-1111-1111-1111-111111111111';
+const USER = '11111111-1111-4111-8111-111111111111';
 
 function authed() {
   return {

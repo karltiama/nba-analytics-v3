@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { requireBettingAuth } from '@/lib/auth/require-betting-auth';
 import { query } from '@/lib/db';
+import { withVerifiedDatabaseUser } from '@/lib/db/session-context';
 import { SHARED_SLIP_LEG_CAP, parseCanonicalBetLeg, type CanonicalBetLeg } from '@/lib/bet-slip/server';
 import { etCalendarDate } from '@/lib/betting/props-market-context';
 import { combinedAmericanOdds } from '@/lib/parlay-xray/combined-odds';
@@ -30,14 +31,36 @@ function missingTable(message: string): boolean {
   return message.includes('does not exist') && message.includes('feed.');
 }
 
-function failure(message: string, fallback: string) {
-  return NextResponse.json(
-    {
-      error: missingTable(message) ? 'Feed tables missing. Apply db/schemas/MIGRATION_feed_posts.sql.' : fallback,
-      message,
-    },
-    { status: missingTable(message) ? 503 : 500 }
+function permissionDenied(message: string): boolean {
+  return (
+    /permission denied/i.test(message) ||
+    /row-level security/i.test(message) ||
+    /violates row-level security/i.test(message)
   );
+}
+
+function failure(message: string, fallback: string) {
+  if (missingTable(message)) {
+    return NextResponse.json(
+      {
+        error: 'Feed tables missing. Apply db/schemas/MIGRATION_feed_posts.sql.',
+        code: 'FEED_SCHEMA_MISSING',
+        message,
+      },
+      { status: 503 }
+    );
+  }
+  if (permissionDenied(message)) {
+    return NextResponse.json(
+      {
+        error: 'Feed access denied for the website database role',
+        code: 'FEED_FORBIDDEN',
+        message,
+      },
+      { status: 403 }
+    );
+  }
+  return NextResponse.json({ error: fallback, message }, { status: 500 });
 }
 
 /**
@@ -55,13 +78,13 @@ export async function GET(request: NextRequest) {
   const limit = Math.min(100, Math.max(1, parseInt(sp.get('limit') || '50', 10) || 50));
 
   try {
-    const [posts, record, usedToday] = await Promise.all([
-      listFeedPostsForDay({ dateEt, viewerId: gate.auth.userId, limit }),
-      getFeedRecordForUser(gate.auth.userId),
-      countFeedPostsForDay(gate.auth.userId, today),
-    ]);
-    return gate.withAuthCookies(
-      NextResponse.json({
+    const payload = await withVerifiedDatabaseUser(gate.auth, async () => {
+      const [posts, record, usedToday] = await Promise.all([
+        listFeedPostsForDay({ dateEt, viewerId: gate.auth.userId, limit }),
+        getFeedRecordForUser(gate.auth.userId),
+        countFeedPostsForDay(gate.auth.userId, today),
+      ]);
+      return {
         date: dateEt,
         posts,
         viewer: {
@@ -70,8 +93,9 @@ export async function GET(request: NextRequest) {
           postsLeftToday: Math.max(0, FEED_DAILY_POST_CAP - usedToday),
           dailyCap: FEED_DAILY_POST_CAP,
         },
-      })
-    );
+      };
+    });
+    return gate.withAuthCookies(NextResponse.json(payload));
   } catch (error: unknown) {
     const message = error instanceof Error ? error.message : 'Unknown error';
     console.error('[feed GET]', error);
@@ -113,7 +137,35 @@ export async function POST(request: NextRequest) {
     }
 
     const today = etCalendarDate();
-    if ((await countFeedPostsForDay(gate.auth.userId, today)) >= FEED_DAILY_POST_CAP) {
+    const result = await withVerifiedDatabaseUser(gate.auth, async () => {
+      if ((await countFeedPostsForDay(gate.auth.userId, today)) >= FEED_DAILY_POST_CAP) {
+        return { kind: 'cap' as const };
+      }
+
+      const gameIds = [...new Set(legs.map((l) => l.gameId))];
+      const games = await query<FeedGameRow>(
+        `SELECT game_id, start_time, status FROM analytics.games WHERE game_id = ANY($1::text[])`,
+        [gameIds]
+      );
+      const lock = checkFeedPostLock({ gameIds, games });
+      if (!lock.ok) {
+        return { kind: 'lock' as const, lock };
+      }
+
+      const note = parsed.data.note?.trim() || null;
+      const inserted = await insertFeedPost({
+        userId: gate.auth.userId,
+        postDateEt: today,
+        note,
+        legs,
+        combinedOddsAmerican: combinedAmericanOdds(legs.map((l) => l.selectedOdds ?? null)),
+        firstTipAt: lock.firstTipAt,
+      });
+      if (!inserted.ok) return { kind: 'cap' as const };
+      return { kind: 'ok' as const, inserted };
+    });
+
+    if (result.kind === 'cap') {
       return gate.withAuthCookies(
         NextResponse.json(
           { error: 'DAILY_CAP', message: `You've used all ${FEED_DAILY_POST_CAP} posts for today.` },
@@ -121,44 +173,21 @@ export async function POST(request: NextRequest) {
         )
       );
     }
-
-    const gameIds = [...new Set(legs.map((l) => l.gameId))];
-    const games = await query<FeedGameRow>(
-      `SELECT game_id, start_time, status FROM analytics.games WHERE game_id = ANY($1::text[])`,
-      [gameIds]
-    );
-    const lock = checkFeedPostLock({ gameIds, games });
-    if (!lock.ok) {
-      const status = lock.code === 'GAME_NOT_FOUND' ? 404 : 409;
+    if (result.kind === 'lock') {
+      const status = result.lock.code === 'GAME_NOT_FOUND' ? 404 : 409;
       const message =
-        lock.code === 'GAME_NOT_FOUND'
+        result.lock.code === 'GAME_NOT_FOUND'
           ? 'One of these games is not on the schedule.'
           : 'One of these games has already tipped off. Posts lock at tip-off.';
-      return gate.withAuthCookies(NextResponse.json({ error: lock.code, message }, { status }));
-    }
-
-    const note = parsed.data.note?.trim() || null;
-    const inserted = await insertFeedPost({
-      userId: gate.auth.userId,
-      postDateEt: today,
-      note,
-      legs,
-      combinedOddsAmerican: combinedAmericanOdds(legs.map((l) => l.selectedOdds ?? null)),
-      firstTipAt: lock.firstTipAt,
-    });
-    if (!inserted.ok) {
       return gate.withAuthCookies(
-        NextResponse.json(
-          { error: 'DAILY_CAP', message: `You've used all ${FEED_DAILY_POST_CAP} posts for today.` },
-          { status: 429 }
-        )
+        NextResponse.json({ error: result.lock.code, message }, { status })
       );
     }
 
     return gate.withAuthCookies(
       NextResponse.json({
-        post: { id: inserted.id, postedAt: inserted.postedAt },
-        postsLeftToday: Math.max(0, FEED_DAILY_POST_CAP - inserted.dailySlot),
+        post: { id: result.inserted.id, postedAt: result.inserted.postedAt },
+        postsLeftToday: Math.max(0, FEED_DAILY_POST_CAP - result.inserted.dailySlot),
       })
     );
   } catch (error: unknown) {

@@ -54,6 +54,7 @@ export async function GET(request: NextRequest) {
         `auth;dur=${authMs}`,
         `strip;dur=${stripWallMs}`,
         `compute;dur=${computeMs}`,
+        `acquire;dur=${stages.acquireMs}`,
         `through;dur=${stages.throughMs}`,
         `sql;dur=${stages.stripSqlMs}`,
         `cache;desc="${cacheStatus}"`,

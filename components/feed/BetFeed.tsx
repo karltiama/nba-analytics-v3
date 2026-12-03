@@ -1,10 +1,12 @@
 'use client';
 
 import Link from 'next/link';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useState } from 'react';
 import { formatSharedOdds, sharedLegHeadline } from '@/lib/bet-slip/shared-slip-present';
 import type { CanonicalBetLeg } from '@/lib/bet-slip/types';
 import { formatFeedRecord, type FeedLegGrade, type FeedPostResult } from '@/lib/feed/feed-rules';
+import { useBetFeed } from '@/lib/feed/use-bet-feed';
+import { QueryHttpError } from '@/lib/query/http';
 
 type FeedRecord = { n: number; wins: number; losses: number; pushes: number; profitStaked: number; roi: number | null };
 
@@ -157,42 +159,19 @@ function FeedCard({ post, onAction }: { post: FeedPost; onAction: (id: string, a
  * Dashboard bet feed for the selected ET date. Self-reported posts; one record unit per post.
  */
 export function BetFeed({ date }: { date: string }) {
-  const [data, setData] = useState<FeedResponse | null>(null);
-  const [state, setState] = useState<'loading' | 'ready' | 'error' | 'unavailable'>('loading');
+  const feed = useBetFeed(date);
   const [notice, setNotice] = useState<string | null>(null);
 
-  const load = useCallback(
-    async (signal?: AbortSignal) => {
-      try {
-        const res = await fetch(`/api/betting/feed?date=${encodeURIComponent(date)}`, {
-          credentials: 'same-origin',
-          signal,
-        });
-        if (res.status === 503) {
-          setState('unavailable');
-          return;
-        }
-        if (!res.ok) throw new Error('feed');
-        setData((await res.json()) as FeedResponse);
-        setState('ready');
-      } catch (e) {
-        if (e instanceof DOMException && e.name === 'AbortError') return;
-        setState('error');
-      }
-    },
-    [date]
-  );
-
-  useEffect(() => {
-    const ac = new AbortController();
-    setState('loading');
-    void load(ac.signal);
-    return () => ac.abort();
-  }, [load]);
+  const data = feed.data as FeedResponse | undefined;
+  const statusCode = feed.error instanceof QueryHttpError ? feed.error.status : null;
+  const schemaMissing = statusCode === 503;
+  const forbidden = feed.forbidden || statusCode === 403;
 
   const onAction = useCallback(
     async (id: string, action: 'hide' | 'report') => {
-      if (action === 'hide' && !window.confirm('Hide this post from the feed? It still counts toward your record.')) return;
+      if (action === 'hide' && !window.confirm('Hide this post from the feed? It still counts toward your record.')) {
+        return;
+      }
       if (action === 'report' && !window.confirm('Report this post?')) return;
       const res = await fetch(`/api/betting/feed/${id}`, {
         method: 'POST',
@@ -201,15 +180,18 @@ export function BetFeed({ date }: { date: string }) {
         body: JSON.stringify({ action }),
       });
       setNotice(res.ok ? (action === 'hide' ? 'Post hidden.' : 'Thanks. Post reported.') : 'That did not go through.');
-      if (res.ok) void load();
+      if (res.ok) feed.invalidate();
     },
-    [load]
+    [feed]
   );
 
-  if (state === 'unavailable') return null;
+  if (schemaMissing) return null;
+  if (feed.isGuest) return null;
 
   const viewer = data?.viewer;
   const posts = data?.posts ?? [];
+  const showSkeleton = feed.isPending && !data;
+  const showRefreshing = Boolean(feed.isFetching && data && !feed.isPending);
 
   return (
     <section aria-labelledby="bet-feed-heading" data-bet-feed>
@@ -220,7 +202,9 @@ export function BetFeed({ date }: { date: string }) {
           </h2>
           {viewer ? (
             <p className="type-secondary mt-1">
-              Your record: {recordLine(viewer.record)} · {viewer.postsLeftToday} of {viewer.dailyCap} posts left today
+              Your record: {recordLine(viewer.record)} · {viewer.postsLeftToday} of {viewer.dailyCap} posts left
+              today
+              {showRefreshing ? ' · Updating…' : ''}
             </p>
           ) : null}
         </div>
@@ -238,26 +222,30 @@ export function BetFeed({ date }: { date: string }) {
         </p>
       ) : null}
 
-      {state === 'loading' ? (
+      {showSkeleton ? (
         <p className="type-secondary" role="status">
           Loading feed…
         </p>
-      ) : state === 'error' ? (
-        <div className="rounded-2xl border border-[#DCE9EA] bg-white p-6 text-center shadow-sm">
+      ) : forbidden ? (
+        <div className="rounded-2xl border border-[#DCE9EA] bg-white p-6 text-center shadow-sm" data-bet-feed-state="forbidden">
+          <p className="type-body text-[#063f46]">Bet Feed is unavailable for this environment.</p>
+          <p className="type-secondary mt-1">
+            The website database role needs feed schema grants and RLS policies. See the PERF.4 migration proposal.
+          </p>
+        </div>
+      ) : feed.isError ? (
+        <div className="rounded-2xl border border-[#DCE9EA] bg-white p-6 text-center shadow-sm" data-bet-feed-state="error">
           <p className="type-body text-[#063f46]">The feed could not load.</p>
           <button
             type="button"
             className="type-interactive mt-3 inline-flex min-h-[44px] items-center justify-center rounded-xl border border-[#075B5C] px-4 text-[#075B5C] hover:bg-[#55ddb1]/20"
-            onClick={() => {
-              setState('loading');
-              void load();
-            }}
+            onClick={() => void feed.refetch()}
           >
             Try again
           </button>
         </div>
       ) : posts.length === 0 ? (
-        <div className="rounded-2xl border border-[#DCE9EA] bg-white p-6 text-center shadow-sm">
+        <div className="rounded-2xl border border-[#DCE9EA] bg-white p-6 text-center shadow-sm" data-bet-feed-state="empty">
           <p className="type-body text-[#063f46]">No posts for this day yet.</p>
           <p className="type-secondary mt-1">Build a bet in Parlay Workspace and post it before tip-off.</p>
         </div>

@@ -428,15 +428,14 @@ describe('dashboard stored-odds merge', () => {
     expect(body.withheld).toEqual({ bad: 'unknown' });
     const route = readFileSync('app/api/dashboard/stored-odds/route.ts', 'utf8');
     const page = readFileSync('app/dashboard/page.tsx', 'utf8');
+    const hook = readFileSync('lib/dashboard/use-stored-odds.ts', 'utf8');
     const card = readFileSync('components/betting/GameCard.tsx', 'utf8');
     expect(route).toContain('STORED_ODDS_CACHE_CONTROL');
     expect(route).not.toMatch(/balldontlie|\binsert\b|\bupdate\b|\bdelete\b/i);
     expect(route).not.toContain('sportsbook-handoff');
-    expect(page).toContain('STORED_ODDS_MIN_REFRESH_MS');
+    expect(hook).toContain('STORED_ODDS_MIN_REFRESH_MS');
+    expect(page).toContain('useStoredOdds');
     expect(page).not.toContain('sportsbook-handoff');
     expect(card).not.toContain('sportsbook-handoff');
-    const pollStart = page.indexOf('const scoreboardPollDelay');
-    const pollEnd = page.indexOf('const previewActive');
-    expect(page.slice(pollStart, pollEnd)).not.toContain('stored-odds');
   });
 });

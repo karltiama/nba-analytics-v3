@@ -18,6 +18,8 @@ import {
   TRENDING_STRIP_MAX_AGE_DAYS,
   trendingStripFreshness,
 } from '@/lib/betting/trending-strip-freshness';
+import pool from '@/lib/db';
+import { databaseSession } from '@/lib/db/session-context';
 
 export const TRENDING_STRIP_SERVER_TTL_SECONDS = 300;
 
@@ -31,6 +33,8 @@ export type TrendingStripPayload = {
 };
 
 export type TrendingStripStageTimings = {
+  /** Time waiting for a pool connection before SQL (MISS only). */
+  acquireMs: number;
   throughMs: number;
   stripSqlMs: number;
   totalComputeMs: number;
@@ -60,30 +64,40 @@ async function computeTrendingStripPayload(
 ): Promise<{ payload: TrendingStripPayload; stages: TrendingStripStageTimings }> {
   void asOfEt;
   const totalStarted = performance.now();
-  const throughStarted = performance.now();
-  const through = await getTrendingStripThrough();
-  const throughMs = Math.round(performance.now() - throughStarted);
-  const freshness = trendingStripFreshness(through, new Date());
-  const stripStarted = performance.now();
-  const players = freshness.stale
-    ? []
-    : await getTrendingPlayersStrip(stat, limit, freshness.cutoff);
-  const stripSqlMs = Math.round(performance.now() - stripStarted);
-  return {
-    payload: {
-      players,
-      stat,
-      through: freshness.through,
-      stale: freshness.stale,
-      calcVersion: TRENDING_STRIP_CALC_VERSION,
-      season,
-    },
-    stages: {
-      throughMs,
-      stripSqlMs,
-      totalComputeMs: Math.round(performance.now() - totalStarted),
-    },
-  };
+  const acquireStarted = performance.now();
+  const client = await pool.connect();
+  const acquireMs = Math.round(performance.now() - acquireStarted);
+  try {
+    return await databaseSession.run(client, async () => {
+      const throughStarted = performance.now();
+      const through = await getTrendingStripThrough();
+      const throughMs = Math.round(performance.now() - throughStarted);
+      const freshness = trendingStripFreshness(through, new Date());
+      const stripStarted = performance.now();
+      const players = freshness.stale
+        ? []
+        : await getTrendingPlayersStrip(stat, limit, freshness.cutoff);
+      const stripSqlMs = Math.round(performance.now() - stripStarted);
+      return {
+        payload: {
+          players,
+          stat,
+          through: freshness.through,
+          stale: freshness.stale,
+          calcVersion: TRENDING_STRIP_CALC_VERSION,
+          season,
+        },
+        stages: {
+          acquireMs,
+          throughMs,
+          stripSqlMs,
+          totalComputeMs: Math.round(performance.now() - totalStarted),
+        },
+      };
+    });
+  } finally {
+    client.release();
+  }
 }
 
 /**
@@ -102,7 +116,12 @@ export async function loadCachedTrendingStrip(input: {
   const now = input.now ?? new Date();
   const season = getAnalyticsSeason();
   const asOfEt = etYmd(now);
-  const emptyStages: TrendingStripStageTimings = { throughMs: 0, stripSqlMs: 0, totalComputeMs: 0 };
+  const emptyStages: TrendingStripStageTimings = {
+    acquireMs: 0,
+    throughMs: 0,
+    stripSqlMs: 0,
+    totalComputeMs: 0,
+  };
 
   if (input.bypassCache) {
     const started = performance.now();

@@ -217,13 +217,14 @@ export function TrendingPlayerStrip() {
   const [canScrollLeft, setCanScrollLeft] = useState(false);
   const [canScrollRight, setCanScrollRight] = useState(false);
 
-  // Only show this query's data when the response matches the selected tab.
-  const dataMatchesStat = query.data?.stat === stat;
+  // Never paint keepPreviousData under an incompatible stat/season/date key.
+  const dataMatchesStat = query.data?.stat === stat && !query.isPlaceholderData;
   const players = dataMatchesStat ? (query.data?.players ?? []) : [];
   const through = dataMatchesStat ? (query.data?.through ?? null) : null;
   const stale = dataMatchesStat ? query.data?.stale === true : false;
   const unauthorized = isTrendingStripUnauthorized(query.error);
-  const showSkeleton = query.isPending || (!dataMatchesStat && query.isFetching);
+  const showSkeleton =
+    query.isPending || query.isPlaceholderData || (!dataMatchesStat && query.isFetching);
   const showRefreshing = Boolean(dataMatchesStat && query.isFetching && !query.isPending);
   const refreshFailed = Boolean(dataMatchesStat && query.isError && query.data && !unauthorized);
 
