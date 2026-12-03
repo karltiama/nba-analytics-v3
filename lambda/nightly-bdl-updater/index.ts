@@ -21,6 +21,9 @@
  *
  * Recovery is a separate explicit payload. It does not run for a scheduled event,
  * and it does not bypass DATA_MODE / OFFSEASON_MODE / CRON_DRY_RUN.
+ * AUTOMATIC_STATISTICAL_RECONCILIATION must be exactly "1" before a scheduled
+ * invoke builds its own older-game manifest. That path ignores event dates and
+ * game ids and does not read STATISTICAL_RECOVERY_AUTHORIZATION.
  */
 
 try {
@@ -45,6 +48,7 @@ import { requireLiveIngestionSeasonStartYear } from './ingestion-season';
 import { playerGameStatWriteSql } from './player-game-stat-documents';
 import { assertCurrentSeasonStatBatch } from './raw-stat-season-boundary';
 import {
+  boundedRecoveryAuthorization,
   boundedRecoveryOperatingRoom,
   classifyBoundedRecovery,
   issueBoundedRecoveryGrant,
@@ -60,7 +64,7 @@ import {
   noteRecoveryResponse,
 } from './recovery-archive';
 export { setRecoveryArchiveResourcesForTests } from './recovery-archive';
-import { executeRecovery } from './recovery-execute';
+import { AmbiguousRecoveryWrite, executeRecovery } from './recovery-execute';
 import {
   BDL_PLAYS_URL,
   PLAYS_MAX_PAGES,
@@ -71,7 +75,20 @@ import {
   replaceGamePlayerPeriodScoring,
 } from './player-period-scoring';
 import { extractPeriodScores, periodScoresParams, upsertGamePeriodScoresSql } from './period-scores';
-import { isExplicitRecoveryEvent, recoveryOnlyEnabled } from './recovery-plan';
+import { isExplicitRecoveryEvent, recoveryOnlyEnabled, type RecoveryPlan } from './recovery-plan';
+import { cappedRecoveryRetries, fetchRecoveryGames } from './recovery-fetch';
+import type { ProviderGame } from './recovery-select';
+import {
+  AUTOMATIC_RECONCILIATION_LOCK_KEY,
+  GAP_LOCK_SQL,
+  GAP_UNLOCK_SQL,
+  automaticReconciliationEnabled,
+  gapInvocationId,
+  recoveryFetchDeadline,
+  runAutomaticGapReconciliation,
+  scheduledRecoveryEvent,
+  type GapReconciliationReport,
+} from './gap-reconciliation';
 import { readClusterMeasurement } from '../../lib/ops/cluster-measurement';
 import { admitPersistentWrite, type StorageAdmissionDecision } from '../../lib/ops/storage-admission';
 import { CURRENT_SEASON_BOX_OPERATION_CAP_BYTES } from '../../lib/ops/storage-budget';
@@ -96,6 +113,7 @@ import {
 import {
   partitionServingGames,
   providerSeasonTypesForWindow,
+  regularSeasonOpenEt,
   regularSeasonOpenValuesSql,
   type TaggedProviderGame,
 } from './season-eligibility';
@@ -800,6 +818,7 @@ interface PipelineResult {
   playerPeriodFailed: number;
   storageDenied?: boolean;
   admissionReason?: string;
+  automaticReconciliation?: GapReconciliationReport;
 }
 
 let nightlyAdmissionDeps: NightlyAdmissionDeps | null = null;
@@ -1027,6 +1046,109 @@ async function finishNightly(result: PipelineResult): Promise<PipelineResult> {
   return result;
 }
 
+async function finishNightlyAndReconcile(result: PipelineResult): Promise<PipelineResult> {
+  const finished = await finishNightly(result);
+  if (finished.storageDenied === true || !automaticReconciliationEnabled(process.env) || !SHOULD_CALL_LIVE_API) {
+    return finished;
+  }
+  try {
+    const season = requireLiveIngestionSeasonStartYear(process.env);
+    const open = regularSeasonOpenEt(season);
+    if (!open) return finished;
+    const reconciliationDeadline = runDeadlineMs;
+    const fetchDeadline = recoveryFetchDeadline(reconciliationDeadline);
+    const previousDeadline = runDeadlineMs;
+    runDeadlineMs = fetchDeadline;
+    let gapSession: Awaited<ReturnType<typeof pool.connect>> | null = null;
+    let report: GapReconciliationReport;
+    try {
+    report = await runAutomaticGapReconciliation({
+      env: process.env,
+      query: async (sql, values) => {
+        if (!gapSession) throw new Error('automatic reconciliation query requires the locked session');
+        const queried = await gapSession.query(sql, values ? [...values] : []);
+        return { rows: queried.rows as Array<Record<string, unknown>> };
+      },
+      nowMs: Date.now(),
+      deadlineMs: reconciliationDeadline,
+      seasonStartYear: season,
+      regularSeasonOpen: open,
+      tryLock: async () => {
+        const client = await pool.connect();
+        try {
+          const locked = await client.query<{ locked?: boolean }>(GAP_LOCK_SQL, [AUTOMATIC_RECONCILIATION_LOCK_KEY]);
+          if (locked.rows[0]?.locked !== true) {
+            client.release();
+            return false;
+          }
+          gapSession = client;
+          return true;
+        } catch (error) {
+          client.release();
+          throw error;
+        }
+      },
+      unlock: async () => {
+        const client = gapSession;
+        gapSession = null;
+        if (!client) return;
+        try {
+          await client.query(GAP_UNLOCK_SQL, [AUTOMATIC_RECONCILIATION_LOCK_KEY]);
+        } finally {
+          client.release();
+        }
+      },
+      preflight: async (plan) => {
+        const fetched = await fetchRecoveryGames({
+          baseUrl: BDL_BASE,
+          plan,
+          fetchPage: (url, retries, onAttempt, onHttpAttempt, beforeHttpAttempt) =>
+            fetchWithRetry(url, retries, onAttempt, onHttpAttempt, beforeHttpAttempt),
+          retries: cappedRecoveryRetries(MAX_RETRIES),
+          onAttempt: () => {},
+          onHttpAttempt: () => {},
+          beforeHttpAttempt: () => {},
+        });
+        return { games: fetched.games as ProviderGame[], pages: fetched.pages };
+      },
+      recover: async (plan) => {
+        const response = await runBoundedRecovery(undefined, { plan });
+        return { statusCode: response.statusCode, body: JSON.parse(response.body) as Record<string, unknown> };
+      },
+    });
+    console.log(JSON.stringify({ evt: 'automatic_statistical_reconciliation', ...report }));
+    if (report.failureVisible) {
+      console.error(
+        JSON.stringify({
+          evt: 'automatic_statistical_reconciliation_failed',
+          outcome: report.outcome,
+          reason: report.reason,
+          recoveredGameIds: report.recoveredGameIds,
+          backlogRemaining: report.backlogRemaining,
+          backlogDirection: report.backlogDirection,
+        })
+      );
+    }
+    return { ...finished, automaticReconciliation: report };
+    } finally {
+      runDeadlineMs = previousDeadline;
+      const leftover = gapSession;
+      gapSession = null;
+      if (leftover) {
+        try {
+          await leftover.query(GAP_UNLOCK_SQL, [AUTOMATIC_RECONCILIATION_LOCK_KEY]);
+        } finally {
+          leftover.release();
+        }
+      }
+    }
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : 'automatic reconciliation failed';
+    console.error(JSON.stringify({ evt: 'automatic_statistical_reconciliation_failed', outcome: 'provider_failed', reason }));
+    return finished;
+  }
+}
+
 async function runPipeline(): Promise<PipelineResult> {
   const result: PipelineResult = {
     dataMode: DATA_MODE,
@@ -1184,7 +1306,7 @@ async function runPipeline(): Promise<PipelineResult> {
     console.log(`  Upserted ${scheduleGames.length} game rows (raw + analytics).`);
   }
 
-  if (finalGames.length === 0) return finishNightly(result);
+  if (finalGames.length === 0) return finishNightlyAndReconcile(result);
 
   const gameIds = finalGames.map((g: any) => g.id);
 
@@ -1609,7 +1731,7 @@ async function runPipeline(): Promise<PipelineResult> {
 
   await syncPlayerPeriodScoring(finalGames, result);
 
-  return finishNightly(result);
+  return finishNightlyAndReconcile(result);
   } catch (err) {
     if (err instanceof NightlyWindowRefusal) {
       console.log(`[storage] Nightly writes denied: ${err.message}`);
@@ -1620,8 +1742,11 @@ async function runPipeline(): Promise<PipelineResult> {
   }
 }
 
-async function runRecovery(event: unknown, extras?: { grant?: unknown; archive?: RecoveryArchiver }) {
-  beginRecoveryCapture(nightlyDeps().invocationId);
+async function runRecovery(
+  event: unknown,
+  extras?: { grant?: unknown; archive?: RecoveryArchiver; invocationId?: string }
+) {
+  beginRecoveryCapture(extras?.invocationId ?? nightlyDeps().invocationId);
   return executeRecovery({
     event,
     env: process.env,
@@ -1710,8 +1835,13 @@ async function releaseBoundedReservation(input: {
  * Dry-run plans the manifest and does not fetch. Execute admits, archives,
  * then uses the existing recovery writer. A failed execute is not retried.
  */
-async function runBoundedRecovery(event: unknown): Promise<{ statusCode: number; body: string }> {
-  const classified = classifyBoundedRecovery(event, process.env);
+async function runBoundedRecovery(
+  event: unknown,
+  scheduled?: { plan: RecoveryPlan }
+): Promise<{ statusCode: number; body: string }> {
+  const classified = scheduled
+    ? { action: 'execute' as const, plan: scheduled.plan, authorization: boundedRecoveryAuthorization(scheduled.plan) }
+    : classifyBoundedRecovery(event, process.env);
   if (classified.action === 'invalid') {
     return boundedRecoveryResponse(500, {
       status: 'rejected',
@@ -1793,6 +1923,7 @@ async function runBoundedRecovery(event: unknown): Promise<{ statusCode: number;
       admissionReason: 'storage admission is not configured',
     });
   }
+  const recoveryInvocationId = scheduled ? gapInvocationId(deps.invocationId ?? '') : (deps.invocationId ?? '');
 
   let measured: Awaited<ReturnType<NonNullable<NightlyAdmissionDeps['measureCluster']>>>;
   try {
@@ -1851,7 +1982,7 @@ async function runBoundedRecovery(event: unknown): Promise<{ statusCode: number;
   const admission = await admitPersistentWrite({
     writerId: BOUNDED_RECOVERY_WRITER_ID,
     kind: 'bounded_statistical_recovery',
-    invocationId: deps.invocationId,
+    invocationId: recoveryInvocationId,
     now: admissionNow,
     measurement: measured,
     physicalGrowthBoundBytes: room.recoveryBoundBytes,
@@ -1869,13 +2000,31 @@ async function runBoundedRecovery(event: unknown): Promise<{ statusCode: number;
     });
   }
 
-  const grant = issueBoundedRecoveryGrant(classified.plan);
+  const grant = issueBoundedRecoveryGrant(
+    classified.plan,
+    scheduled ? 'scheduled_reconciliation' : 'manual_authorization'
+  );
   let result: Awaited<ReturnType<typeof runRecovery>>;
   try {
-    result = await runRecovery(event, { grant, archive: boundedRecoveryArchive });
+    result = await runRecovery(scheduled ? scheduledRecoveryEvent(classified.plan) : event, {
+      grant,
+      archive: boundedRecoveryArchive,
+      invocationId: recoveryInvocationId,
+    });
   } catch (error) {
+    if (error instanceof AmbiguousRecoveryWrite) {
+      return boundedRecoveryResponse(500, {
+        status: 'error',
+        recoveryStatus: 'ambiguous',
+        writesCommitted: false,
+        ambiguous: true,
+        skippedProviderCalls: false,
+        reason: error.message,
+        reservationReleased: false,
+      });
+    }
     const released = await releaseBoundedReservation({
-      invocationId: deps.invocationId,
+      invocationId: recoveryInvocationId,
       boundBytes: room.recoveryBoundBytes,
       intentAt: measured.databaseObservedAt ?? measured.measuredAt ?? admissionNow,
     });
@@ -1892,7 +2041,7 @@ async function runBoundedRecovery(event: unknown): Promise<{ statusCode: number;
 
   if (result.writesCommitted !== true) {
     const released = await releaseBoundedReservation({
-      invocationId: deps.invocationId,
+      invocationId: recoveryInvocationId,
       boundBytes: room.recoveryBoundBytes,
       intentAt: measured.databaseObservedAt ?? measured.measuredAt ?? admissionNow,
     });

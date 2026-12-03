@@ -76,6 +76,8 @@ describe('nightly recovery archive configuration', () => {
     const env = resource.slice(resource.indexOf('environment {'));
     expect(env.indexOf('var.lambda_env')).toBeLessThan(env.indexOf('NBA_DATA_BUCKET'));
     expect(env).toMatch(/NBA_DATA_BUCKET\s*=\s*var\.nba_data_bucket_name/);
+    expect(env.indexOf('var.lambda_env')).toBeLessThan(env.indexOf('AUTOMATIC_STATISTICAL_RECONCILIATION'));
+    expect(env).toMatch(/AUTOMATIC_STATISTICAL_RECONCILIATION\s*=\s*"0"/);
     expect(env).toMatch(/SUPABASE_DB_URL\s*=\s*local\.nightly_database_url/);
     expect(env.indexOf('var.lambda_env')).toBeLessThan(env.indexOf('local.nightly_database_url'));
     expect(resource).toMatch(/nba-analytics-data-260029269390/);

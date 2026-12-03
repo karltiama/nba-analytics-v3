@@ -179,6 +179,15 @@ function baseResult(plan: RecoveryPlan): RecoveryExecution {
 
 export const RECOVERY_GAME_LOCK_SQL = 'select pg_advisory_xact_lock($1::bigint)';
 
+/** Raised only when rollback fails after a write attempt. The commit outcome is then unknown. */
+export class AmbiguousRecoveryWrite extends Error {
+  readonly ambiguous = true;
+  constructor(message: string) {
+    super(message);
+    this.name = 'AmbiguousRecoveryWrite';
+  }
+}
+
 async function writeBoxes(
   client: QueryClient,
   boxes: ValidatedBox[],
@@ -654,8 +663,17 @@ export async function executeRecovery(deps: {
       release();
     } catch (rollbackError) {
       release(rollbackError instanceof Error ? rollbackError : new Error(String(rollbackError)));
+      throw new AmbiguousRecoveryWrite(
+        'recovery write outcome is ambiguous because rollback did not complete'
+      );
     }
-    throw error;
+    result.recoveryStatus = 'rejected';
+    result.writesCommitted = false;
+    result.committedGameIds = [];
+    return Object.assign(result, {
+      reason: error instanceof Error ? error.message : 'recovery write failed',
+      rolledBack: true,
+    });
   }
 }
 

@@ -49,11 +49,18 @@ const h = vi.hoisted(() => ({
   exhaustBeforeNextPage: false,
   trailingEmptyStats: false,
   login: 'court_context_ingestion',
+  gapCandidates: [] as Array<Record<string, unknown>>,
+  gapLockBusy: false,
+  sessions: [] as Array<{ id: number; sql: string }>,
+  fetchDeadlines: [] as Array<{ url: string; deadlineMs?: number }>,
 }));
 
 vi.mock('pg', () => {
   const query = async (sql: string, values: unknown[] = []) => {
     h.calls.push({ sql, values });
+    if (sql.includes('automatic-statistical-gap-candidates')) return { rows: h.gapCandidates };
+    if (sql.includes('pg_try_advisory_lock')) return { rows: [{ locked: h.gapLockBusy !== true }] };
+    if (sql.includes('pg_advisory_unlock')) return { rows: [{ unlocked: true }] };
     if (h.failOn && sql.includes(h.failOn)) throw new Error('injected write failure');
     if (sql === 'rollback' && h.rollbackFails) throw new Error('rollback failed');
     if (sql.includes('pg_advisory_xact_lock')) {
@@ -159,8 +166,14 @@ vi.mock('pg', () => {
   class Pool {
     query = query;
     async connect() {
-      h.connects += 1;
-      return { query, release: (err?: Error) => { h.releases.push(err ?? null); } };
+      const id = ++h.connects;
+      return {
+        query: async (sql: string, values?: unknown[]) => {
+          h.sessions.push({ id, sql });
+          return query(sql, values ?? []);
+        },
+        release: (err?: Error) => { h.releases.push(err ?? null); },
+      };
     }
     async end() {}
   }
@@ -171,8 +184,9 @@ vi.mock('../bdl-live-rate-limit', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../bdl-live-rate-limit')>();
   return {
     ...actual,
-    fetchBdlLive: async (url: string, _init?: RequestInit, options?: { onHttpAttempt?: (event: { status: number | 'error' }) => void; beforeHttpAttempt?: () => void }) => {
+    fetchBdlLive: async (url: string, _init?: RequestInit, options?: { deadlineMs?: number; onHttpAttempt?: (event: { status: number | 'error' }) => void; beforeHttpAttempt?: () => void }) => {
     h.urls.push(url);
+    h.fetchDeadlines.push({ url, deadlineMs: options?.deadlineMs });
     if (h.burst429) {
       try {
         for (let attempt = 0; attempt < 200; attempt += 1) {
@@ -205,7 +219,9 @@ vi.mock('../bdl-live-rate-limit', async (importOriginal) => {
     if (h.status) return new Response('no', { status: h.status });
     if (parsed.pathname.endsWith('/games')) {
       const cursor = h.gamesCursors.length ? h.gamesCursors.shift() ?? null : null;
-      return new Response(JSON.stringify({ data: h.games, meta: { next_cursor: cursor } }), { status: 200 });
+      const nightlyWindow = parsed.searchParams.get('start_date') === '2026-10-19' && h.gapCandidates.length > 0;
+      const data = nightlyWindow ? [] : h.games;
+      return new Response(JSON.stringify({ data, meta: { next_cursor: cursor } }), { status: 200 });
     }
     if (parsed.pathname.endsWith('/stats')) {
       const cursor = h.statsCursors.length ? h.statsCursors.shift() ?? null : null;
@@ -584,8 +600,13 @@ describe('recovery handler', () => {
     h.exhaustBeforeNextPage = false;
     h.trailingEmptyStats = false;
     h.login = 'court_context_ingestion';
+    h.gapCandidates = [];
+    h.gapLockBusy = false;
+    h.sessions.length = 0;
+    h.fetchDeadlines.length = 0;
     delete process.env.RECOVERY_ONLY;
     delete process.env.STATISTICAL_RECOVERY_AUTHORIZATION;
+    delete process.env.AUTOMATIC_STATISTICAL_RECONCILIATION;
     vi.spyOn(console, 'log').mockImplementation(() => {});
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     vi.spyOn(console, 'error').mockImplementation(() => {});
@@ -1075,7 +1096,12 @@ describe('bounded statistical recovery', () => {
     h.status = 0;
     h.fetchError = null;
     h.failOn = '';
+    h.rollbackFails = false;
     h.login = 'court_context_ingestion';
+    h.gapCandidates = [];
+    h.gapLockBusy = false;
+    h.sessions.length = 0;
+    h.fetchDeadlines.length = 0;
     h.releases.length = 0;
     vi.spyOn(console, 'log').mockImplementation(() => {});
     vi.spyOn(console, 'warn').mockImplementation(() => {});
@@ -1250,6 +1276,21 @@ describe('bounded statistical recovery', () => {
     expect(Object.keys(ledger.ledger.active)).toEqual([]);
   });
 
+  it('keeps the reservation when rollback does not complete', async () => {
+    h.failOn = 'insert into analytics.games';
+    h.rollbackFails = true;
+    const event = manifest([gameId]);
+    const { mod, reservations } = await prepared(event);
+    const response = await mod.handler(event);
+    const body = JSON.parse(response.body);
+    expect(response.statusCode).toBe(500);
+    expect(body.ambiguous).toBe(true);
+    expect(body.reservationReleased).toBe(false);
+    expect(body.writesCommitted).toBe(false);
+    const ledger = await reservations.readLedger();
+    expect(Object.keys(ledger.ledger.active)).toHaveLength(1);
+  });
+
   it('refuses a login other than court_context_ingestion and releases the reservation', async () => {
     const event = manifest([gameId]);
     const { mod } = await prepared(event, { login: 'postgres' });
@@ -1411,5 +1452,379 @@ describe('bounded statistical recovery', () => {
     expect(body.skippedProviderCalls).toBe(true);
     expect(h.urls).toEqual([]);
     expect(h.connects).toBe(0);
+  });
+});
+
+function gapRow(gameId: number, overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    game_id: String(gameId),
+    et_date: '2026-10-21',
+    start_time: '2026-10-22T00:00:00.000Z',
+    status: 'Final',
+    season_phase: 'REGULAR',
+    home_team_id: '10',
+    away_team_id: '20',
+    home_participants: 0,
+    away_participants: 0,
+    player_log_count: 0,
+    team_counting_rows: 0,
+    at_lookback_edge: false,
+    ...overrides,
+  };
+}
+
+async function openScheduledGap(options?: { clusterBytes?: number; invocationId?: string; admissionOnRead?: number }) {
+  const mod = await loadHandler({
+    ...LIVE,
+    PGS_NORMALIZED_STORAGE: '1',
+    AUTOMATIC_STATISTICAL_RECONCILIATION: '1',
+  });
+  const start = Date.now() - 30_000;
+  let reads = 0;
+  const reservations = new MemoryStorageReservationStore();
+  mod.setBoundedRecoveryArchiveForTests(async () => ({ archived: true, keys: ['archive/scheduled-box'] }));
+  const deps = {
+    now: new Date(start).toISOString(),
+    invocationId: options?.invocationId ?? `gap-${start}`,
+    reservations,
+    measurementReader: {
+      async get() {
+        return null;
+      },
+    },
+    measureCluster: async () => {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      reads += 1;
+      const observed =
+        reads >= 4 ? new Date().toISOString() : new Date(Date.now() - 8_000 + reads * 200).toISOString();
+      const clusterBytes =
+        options?.admissionOnRead != null && reads >= options.admissionOnRead
+          ? (options.clusterBytes ?? 349_000_000)
+          : 1_000_000;
+      return {
+        clusterBytes,
+        measuredAt: observed,
+        source: 'test',
+        valid: true,
+        complete: true,
+        databaseObservedAt: observed,
+      };
+    },
+  };
+  mod.setNightlyRunDepsForTests(deps);
+  return { mod, reservations, deps };
+}
+
+describe('scheduled statistical gap reconciliation', () => {
+  const missed = 21718100;
+
+  beforeEach(() => {
+    h.urls.length = 0;
+    h.calls.length = 0;
+    h.connects = 0;
+    h.games = [game(missed)];
+    h.stats = box(missed);
+    h.status = 0;
+    h.fetchError = null;
+    h.failOn = '';
+    h.rollbackFails = false;
+    h.login = 'court_context_ingestion';
+    h.gapCandidates = [];
+    h.gapLockBusy = false;
+    h.sessions.length = 0;
+    h.fetchDeadlines.length = 0;
+    h.releases.length = 0;
+    delete process.env.STATISTICAL_RECOVERY_AUTHORIZATION;
+    delete process.env.AUTOMATIC_STATISTICAL_RECONCILIATION;
+  });
+
+  it('leaves ordinary nightly unchanged when automatic reconciliation is disabled', async () => {
+    h.games = [];
+    h.gapCandidates = [gapRow(missed)];
+    process.env.PGS_NORMALIZED_STORAGE = '1';
+    const mod = await loadHandler();
+    mod.setNightlyRunDepsForTests({
+      now: '2026-11-18T23:00:00.000Z',
+      invocationId: 'nightly-flag-off',
+      reservations: new MemoryStorageReservationStore(),
+      measurementReader: {
+        async get() {
+          return {
+            schemaVersion: 1,
+            valid: true,
+            clusterBytes: 1_000_000,
+            measuredAt: '2026-11-18T22:30:00.000Z',
+            reason: null,
+          };
+        },
+      },
+    });
+    const body = JSON.parse((await mod.handler({ gameIds: [999999], startDate: '2026-11-01' })).body);
+    expect(body.automaticReconciliation).toBeUndefined();
+    expect(body.finalGames).toBe(0);
+    expect(h.calls.some((call) => call.sql.includes('automatic-statistical-gap-candidates'))).toBe(false);
+    expect(h.urls.some((url) => url.includes('/stats'))).toBe(false);
+  });
+
+  it('reports no incomplete games and does not fetch a recovery box', async () => {
+    h.games = [];
+    h.stats = [];
+    const { mod } = await openScheduledGap();
+    const body = JSON.parse((await mod.handler()).body);
+    expect(body.automaticReconciliation.outcome).toBe('no_incomplete_games');
+    expect(body.automaticReconciliation.success).toBe(true);
+    expect(body.automaticReconciliation.recoveredGameIds).toEqual([]);
+    expect(h.urls.some((url) => url.includes('/stats'))).toBe(false);
+    expect(inserts('analytics.player_game_logs')).toHaveLength(0);
+  });
+
+  it('recovers one missed final and leaves a later window for the next invocation', async () => {
+    const later = 21718105;
+    h.games = [game(missed), game(later, { date: '2026-10-24', datetime: '2026-10-24T23:00:00.000Z' })];
+    h.stats = box(missed);
+    h.gapCandidates = [gapRow(missed), gapRow(later, { et_date: '2026-10-24', start_time: '2026-10-24T23:00:00.000Z' })];
+    const { mod } = await openScheduledGap();
+    const body = JSON.parse((await mod.handler({ gameIds: [999999], startDate: '2020-01-01' }, { getRemainingTimeInMillis: () => 300_000 })).body);
+    expect(body.automaticReconciliation.outcome).toBe('recovered');
+    expect(body.automaticReconciliation.success).toBe(true);
+    expect(body.automaticReconciliation.recoveredGameIds).toEqual([missed]);
+    expect(body.automaticReconciliation.deferredGameIds).toContain(later);
+    expect(body.automaticReconciliation.backlogDirection).toBe('shrinking');
+    expect(body.automaticReconciliation.origin).toBe('scheduled_reconciliation');
+    const statIds = h.urls.filter((url) => url.includes('/stats')).flatMap((url) => new URL(url).searchParams.getAll('game_ids[]'));
+    expect(statIds).toEqual([String(missed)]);
+    expect(statIds).not.toContain('999999');
+    const lock = h.sessions.find((row) => row.sql.includes('pg_try_advisory_lock'));
+    const candidate = h.sessions.find((row) => row.sql.includes('automatic-statistical-gap-candidates'));
+    const unlock = h.sessions.find((row) => row.sql.includes('pg_advisory_unlock'));
+    expect(lock?.id).toBe(candidate?.id);
+    expect(unlock?.id).toBe(lock?.id);
+    const nightlyDeadline = h.fetchDeadlines.find((row) => row.url.includes('start_date=2026-10-19'))?.deadlineMs;
+    const recoveryDeadline = h.fetchDeadlines.find((row) => row.url.includes('start_date=2026-10-21'))?.deadlineMs;
+    expect(nightlyDeadline).toBeTypeOf('number');
+    expect(recoveryDeadline).toBe(nightlyDeadline! - 45_000);
+    expect(inserts('analytics.player_game_logs').length).toBeGreaterThan(0);
+    expect(inserts('analytics.games').some((call) => call.values[0] === String(later))).toBe(false);
+  });
+
+  it('recovers a later final when the older game is postponed', async () => {
+    const later = 21718106;
+    h.games = [
+      game(missed, { status: 'Postponed', date: '2026-10-21' }),
+      game(later, { date: '2026-10-24', datetime: '2026-10-24T23:00:00.000Z' }),
+    ];
+    h.stats = box(later);
+    h.gapCandidates = [
+      gapRow(missed, { status: 'Scheduled', player_log_count: 0 }),
+      gapRow(later, { et_date: '2026-10-24', start_time: '2026-10-24T23:00:00.000Z' }),
+    ];
+    const { mod } = await openScheduledGap();
+    const body = JSON.parse((await mod.handler()).body);
+    expect(body.automaticReconciliation.deferredGameIds).toContain(missed);
+    expect(body.automaticReconciliation.recoveredGameIds).toEqual([later]);
+    expect(body.automaticReconciliation.success).toBe(true);
+    expect(inserts('analytics.games').some((call) => call.values[0] === String(missed))).toBe(false);
+  });
+
+  it('recovers a final that has only one player log and a final that has no team rows', async () => {
+    const partial = 21718101;
+    const teams = 21718102;
+    h.games = [game(partial)];
+    h.stats = box(partial);
+    h.gapCandidates = [
+      gapRow(partial, { home_participants: 1, away_participants: 0, player_log_count: 1, team_counting_rows: 2 }),
+    ];
+    const first = await openScheduledGap({ invocationId: 'gap-partial-logs' });
+    const partialBody = JSON.parse((await first.mod.handler()).body);
+    expect(partialBody.automaticReconciliation.recoveredGameIds).toEqual([partial]);
+    h.urls.length = 0;
+    h.calls.length = 0;
+    h.games = [game(teams)];
+    h.stats = box(teams);
+    h.gapCandidates = [gapRow(teams, { home_participants: 8, away_participants: 8, player_log_count: 16, team_counting_rows: 0 })];
+    const second = await openScheduledGap({ invocationId: 'gap-missing-teams' });
+    const teamBody = JSON.parse((await second.mod.handler()).body);
+    expect(teamBody.automaticReconciliation.recoveredGameIds).toEqual([teams]);
+  });
+
+  it('does not write a live, delayed, cancelled, rescheduled-unfinished, or NBA Cup game', async () => {
+    const live = 21718111;
+    const delayed = 21718112;
+    const cancelled = 21718113;
+    const moved = 21718114;
+    const cup = 21718115;
+    h.games = [
+      game(live, { status: 'In Progress' }),
+      game(delayed, { status: 'Delayed', date: '2026-10-24' }),
+      game(cancelled, { status: 'Cancelled', date: '2026-10-26' }),
+      game(moved, { status: 'Scheduled', date: '2026-10-28' }),
+      game(cup, { ist_stage: 'Finals', date: '2026-10-30' }),
+    ];
+    h.stats = [];
+    h.gapCandidates = [
+      gapRow(live, { status: 'Scheduled' }),
+      gapRow(delayed, { status: 'Scheduled', et_date: '2026-10-24' }),
+      gapRow(cancelled, { status: 'Scheduled', et_date: '2026-10-26' }),
+      gapRow(moved, { status: 'Scheduled', et_date: '2026-10-21' }),
+      gapRow(cup, { et_date: '2026-10-30' }),
+    ];
+    const { mod } = await openScheduledGap();
+    const body = JSON.parse((await mod.handler()).body);
+    expect(body.automaticReconciliation.recoveredGameIds).toEqual([]);
+    expect(body.automaticReconciliation.liveGameIds).toContain(live);
+    expect(body.automaticReconciliation.writesCommitted).toBe(false);
+    expect(inserts('analytics.player_game_logs')).toHaveLength(0);
+    expect(body.automaticReconciliation.success).toBe(true);
+  });
+
+  it('writes a rescheduled game only after the provider says it is Final on the new date', async () => {
+    h.games = [game(missed, { date: '2026-10-22', datetime: '2026-10-22T23:00:00.000Z' })];
+    h.stats = box(missed);
+    h.gapCandidates = [gapRow(missed, { et_date: '2026-10-21' })];
+    const { mod } = await openScheduledGap();
+    const body = JSON.parse((await mod.handler()).body);
+    expect(body.automaticReconciliation.recoveredGameIds).toEqual([missed]);
+    expect(body.automaticReconciliation.rescheduledGameIds).toContain(missed);
+    const gameUrl = h.urls.find((url) => url.includes('/games') && url.includes('start_date=2026-10-22'));
+    expect(gameUrl).toBeTruthy();
+  });
+
+  it('refuses the write when storage admission has no room', async () => {
+    h.gapCandidates = [gapRow(missed)];
+    const { mod } = await openScheduledGap({ admissionOnRead: 3, clusterBytes: 349_000_000 });
+    const body = JSON.parse((await mod.handler()).body);
+    expect(body.automaticReconciliation.outcome).toBe('admission_refused');
+    expect(body.automaticReconciliation.success).toBe(false);
+    expect(body.automaticReconciliation.failureVisible).toBe(true);
+    expect(body.automaticReconciliation.writesCommitted).toBe(false);
+    expect(inserts('analytics.player_game_logs')).toHaveLength(0);
+  });
+
+  it('does not write relational rows when the archive refuses', async () => {
+    h.gapCandidates = [gapRow(missed)];
+    const { mod } = await openScheduledGap();
+    mod.setBoundedRecoveryArchiveForTests(async () => ({ archived: false, reason: 'put_failed' }));
+    const body = JSON.parse((await mod.handler()).body);
+    expect(body.automaticReconciliation.outcome).toBe('archive_failed');
+    expect(body.automaticReconciliation.archiveFailure).toBe(true);
+    expect(body.automaticReconciliation.success).toBe(false);
+    expect(inserts('raw.games')).toHaveLength(0);
+    expect(inserts('analytics.player_game_logs')).toHaveLength(0);
+    expect(h.calls.some((call) => call.sql === 'begin')).toBe(false);
+    const lockSessions = h.sessions.filter((row) => row.sql.includes('pg_try_advisory_lock'));
+    expect(lockSessions).toHaveLength(1);
+    expect(h.connects).toBe(lockSessions.length);
+  });
+
+  it('does not write when archive readback checksum does not match', async () => {
+    h.gapCandidates = [gapRow(missed)];
+    const inner = new InMemoryAcqArchiveStore();
+    const mod = await loadHandler({
+      ...LIVE,
+      PGS_NORMALIZED_STORAGE: '1',
+      AUTOMATIC_STATISTICAL_RECONCILIATION: '1',
+    });
+    let reads = 0;
+    mod.setRecoveryArchiveResourcesForTests({
+      ledger: createMemoryAcqLedgerWriter(),
+      store: {
+        putIfAbsent: (input) => inner.putIfAbsent(input),
+        async head(key) {
+          const found = await inner.head(key);
+          if (!found) return null;
+          return { metadata: { ...found.metadata, 'body-sha256': 'f'.repeat(64) } };
+        },
+        get: (key, options) => inner.get(key, options),
+      },
+    });
+    mod.setNightlyRunDepsForTests({
+      now: new Date(Date.now() - 30_000).toISOString(),
+      invocationId: 'gap-checksum',
+      reservations: new MemoryStorageReservationStore(),
+      measurementReader: { async get() { return null; } },
+      measureCluster: async () => {
+        await new Promise((resolve) => setTimeout(resolve, 2));
+        reads += 1;
+        const observed = new Date().toISOString();
+        return {
+          clusterBytes: 1_000_000,
+          measuredAt: observed,
+          source: 'test',
+          valid: true,
+          complete: true,
+          databaseObservedAt: observed,
+        };
+      },
+    });
+    const body = JSON.parse((await mod.handler()).body);
+    expect(body.automaticReconciliation.success).toBe(false);
+    expect(body.automaticReconciliation.archiveFailure).toBe(true);
+    expect(inserts('analytics.player_game_logs')).toHaveLength(0);
+  });
+
+  it('does not write again once the candidate query is empty', async () => {
+    h.gapCandidates = [gapRow(missed)];
+    const { mod, deps } = await openScheduledGap({ invocationId: 'gap-repeat-1' });
+    const first = JSON.parse((await mod.handler()).body);
+    expect(first.automaticReconciliation.recoveredGameIds).toEqual([missed]);
+    const insertsAfterFirst = inserts('analytics.player_game_logs').length;
+    h.gapCandidates = [];
+    h.games = [];
+    h.stats = [];
+    mod.setNightlyRunDepsForTests({ ...deps, invocationId: 'gap-repeat-2' });
+    const second = JSON.parse((await mod.handler()).body);
+    expect(second.automaticReconciliation.outcome).toBe('no_incomplete_games');
+    expect(inserts('analytics.player_game_logs')).toHaveLength(insertsAfterFirst);
+  });
+
+  it('skips a second invocation while the advisory lock is held', async () => {
+    h.gapCandidates = [gapRow(missed)];
+    h.gapLockBusy = true;
+    const { mod } = await openScheduledGap();
+    const body = JSON.parse((await mod.handler()).body);
+    expect(body.automaticReconciliation.outcome).toBe('concurrent');
+    expect(body.automaticReconciliation.success).toBe(false);
+    expect(body.automaticReconciliation.failureVisible).toBe(false);
+    expect(h.urls.some((url) => url.includes('/stats'))).toBe(false);
+    expect(inserts('analytics.player_game_logs')).toHaveLength(0);
+  });
+
+  it('stops before recovery when the invocation deadline cannot cover settlement', async () => {
+    h.gapCandidates = [gapRow(missed)];
+    const { mod } = await openScheduledGap();
+    const body = JSON.parse((await mod.handler(undefined, { getRemainingTimeInMillis: () => 30_000 })).body);
+    expect(body.automaticReconciliation.outcome).toBe('deadline');
+    expect(body.automaticReconciliation.deadlineExhausted).toBe(true);
+    expect(body.automaticReconciliation.success).toBe(false);
+    expect(h.calls.some((call) => call.sql.includes('automatic-statistical-gap-candidates'))).toBe(false);
+  });
+
+  it('continues with the games the writer did not reject', async () => {
+    const bad = 21718103;
+    h.games = [game(missed), game(bad)];
+    h.stats = box(missed);
+    h.gapCandidates = [gapRow(missed), gapRow(bad)];
+    const { mod } = await openScheduledGap();
+    const body = JSON.parse((await mod.handler()).body);
+    expect(body.automaticReconciliation.recoveredGameIds).toEqual([missed]);
+    expect(body.automaticReconciliation.success).toBe(false);
+    expect(body.automaticReconciliation.outcome).toBe('partial_failure');
+    expect(body.automaticReconciliation.writeBatches).toBe(2);
+    expect(inserts('analytics.games').some((call) => call.values[0] === String(bad))).toBe(false);
+  });
+
+  it('refuses an external recovery manifest even when scheduled reconciliation is enabled', async () => {
+    h.gapCandidates = [gapRow(missed)];
+    const event = recoveryEvent([999999]);
+    (event.recovery as { mode?: string }).mode = 'execute';
+    const { mod } = await openScheduledGap();
+    const response = await mod.handler(event);
+    const body = JSON.parse(response.body);
+    expect(response.statusCode).toBe(500);
+    expect(body.recoveryStatus).toBe('rejected');
+    expect(body.automaticReconciliation).toBeUndefined();
+    expect(h.calls.some((call) => call.sql.includes('automatic-statistical-gap-candidates'))).toBe(false);
+    expect(inserts('analytics.player_game_logs')).toHaveLength(0);
+    expect(process.env.STATISTICAL_RECOVERY_AUTHORIZATION).toBeUndefined();
   });
 });

@@ -36,7 +36,7 @@ locals {
   game_status_sync_schedule_state   = contains(local.essential_ingestion_schedule_allowlist, "game_status_sync") ? "ENABLED" : (local.ingestion_schedule_lock ? "DISABLED" : (local.family_schedule_enabled.game_status_sync ? "ENABLED" : "DISABLED"))
   shadow_schedule_state             = contains(local.essential_ingestion_schedule_allowlist, "shadow") ? "ENABLED" : (local.ingestion_schedule_lock ? "DISABLED" : (local.family_schedule_enabled.shadow ? "ENABLED" : "DISABLED"))
   scoreboard_schedule_state         = contains(local.essential_ingestion_schedule_allowlist, "scoreboard") ? "ENABLED" : (local.ingestion_schedule_lock ? "DISABLED" : (local.family_schedule_enabled.scoreboard ? "ENABLED" : "DISABLED"))
-  nightly_bdl_certified_code_sha256 = "WHex/l6673JobQEDh0aIXZfu86UjG1ntmM29hAE5gV0="
+  nightly_bdl_certified_code_sha256 = "S6jGVAwmexDhQrMrKYTAYzje2GcQHR6cxG4+jLHvWdk="
   # The shared lambda_env login is the privileged role. Nightly keeps the
   # restricted ingestion login supplied only by nightly_lambda_env.
   nightly_database_url = lookup(var.nightly_lambda_env, "SUPABASE_DB_URL", "")
@@ -110,6 +110,8 @@ resource "aws_lambda_function" "nightly_bdl_updater" {
         # Last merge wins over any shared map. Unset NBA_RAW_PREFIX keeps the
         # acquisition key builder on its raw default, which is the IAM prefix.
         NBA_DATA_BUCKET           = var.nba_data_bucket_name
+        # Scheduled gap reconciliation stays off until a later reviewed activation.
+        AUTOMATIC_STATISTICAL_RECONCILIATION = "0"
       }
     )
   }

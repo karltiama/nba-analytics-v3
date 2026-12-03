@@ -117,6 +117,38 @@ resource "aws_cloudwatch_metric_alarm" "ingestion_run_failed" {
   depends_on = [aws_cloudwatch_log_metric_filter.ingestion_run_failed]
 }
 
+# Automatic gap reconciliation failures are not nightly run failures.
+# A night with no incomplete games does not emit this line.
+resource "aws_cloudwatch_log_metric_filter" "nightly_gap_reconciliation_failed" {
+  name           = "court-context-nightly-gap-reconciliation-failed"
+  # Direct function name, not local.bdl_log_groups. That map also references the
+  # other ingestion functions, and a targeted plan would otherwise refresh them.
+  log_group_name = "/aws/lambda/${aws_lambda_function.nightly_bdl_updater.function_name}"
+  pattern        = "\"automatic_statistical_reconciliation_failed\""
+
+  metric_transformation {
+    name      = "GapReconciliationFailed-nightly"
+    namespace = local.ingestion_metric_ns
+    value     = "1"
+  }
+}
+
+resource "aws_cloudwatch_metric_alarm" "nightly_gap_reconciliation_failed" {
+  alarm_name          = "court-context-nightly-gap-reconciliation-failed"
+  alarm_description   = "nightly-bdl-updater logged automatic_statistical_reconciliation_failed. Ordinary nightly ingestion may still have committed. The catch-up did not finish a required recovery step. Read that log line for the outcome. A later OK only means this signal went quiet."
+  namespace           = local.ingestion_metric_ns
+  metric_name         = "GapReconciliationFailed-nightly"
+  statistic           = "Sum"
+  period              = 300
+  evaluation_periods  = 1
+  threshold           = 1
+  comparison_operator = "GreaterThanOrEqualToThreshold"
+  treat_missing_data  = "notBreaching"
+  alarm_actions       = local.ingestion_alarm_actions
+
+  depends_on = [aws_cloudwatch_log_metric_filter.nightly_gap_reconciliation_failed]
+}
+
 # ---------------------------------------------------------------------------
 # Status-sync season-phase readiness (season_phase_readiness log event).
 # Evaluated only after a run that wrote; `status` and `ready` are separate verdicts.
