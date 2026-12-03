@@ -347,4 +347,175 @@ describe('current and historical props routing', () => {
     expect(result.rows.every((item) => item.playerName == null)).toBe(true);
     expectNoRetiredSql();
   });
+
+  it('keeps a live ET date without gameId on the current-board path (not historical corrupt)', async () => {
+    const store = new InMemoryPrototypeStore();
+    await publishGame(store, 21718245);
+    mockQuery.mockImplementation(async (sql: string) => {
+      if (RETIRED.test(sql)) throw new Error('retired relation');
+      if (sql.includes('FROM analytics.games')) {
+        return [{ game_id: '21718245', start_time: TIP, away_abbr: 'BOS', home_abbr: 'NYK' }];
+      }
+      if (sql.includes('analytics.players')) return [{ player_id: '10', full_name: 'Player Ten' }];
+      return [];
+    });
+
+    const result = await serve({
+      dateEt: TODAY,
+      store,
+      restorationStore: new MemoryPropsObjectStore(),
+    });
+
+    expect(result.marketContext).toBe('live');
+    expect(result.sourceTable).toBe('s3.player_prop_current');
+    expect(result.lineLabel).toBe('Latest observed line');
+    expect(result.rows.length).toBeGreaterThan(0);
+    expect(result.unavailableGames ?? []).toEqual([]);
+    expectNoRetiredSql();
+  });
+
+  it('serves a future scheduled game from the current board when the board exists', async () => {
+    const futureDate = '2026-12-10';
+    const futureTip = '2026-12-11T00:00:00.000Z';
+    const store = new InMemoryPrototypeStore();
+    const request: PublishRequest = {
+      store,
+      gameId: '21719999',
+      bdlGameId: 21719999,
+      gameDate: futureDate,
+      gameStartTime: futureTip,
+      pullRunId: 800,
+      pages: [page([row(21719999, 10)])],
+      observedAt: OBSERVED,
+      controllerEnqueuedAt: '2026-12-02T16:02:09.373Z',
+    };
+    await publishCurrentSnapshot(request);
+    mockQueryOne.mockResolvedValue({ start_time: futureTip, away_abbr: 'LAL', home_abbr: 'GSW' });
+
+    const result = await serve({
+      dateEt: futureDate,
+      todayEt: TODAY,
+      gameId: '21719999',
+      store,
+      restorationStore: new MemoryPropsObjectStore(),
+    });
+
+    // dateEt >= todayEt stays live; future scheduled games use the current-board path.
+    expect(result.marketContext).toBe('live');
+    expect(result.sourceTable).toBe('s3.player_prop_current');
+    expect(result.rows.length).toBeGreaterThan(0);
+    expectNoRetiredSql();
+  });
+
+  it('routes mixed slate games per lifecycle: upcoming current, finalized historical', async () => {
+    const store = new InMemoryPrototypeStore();
+    await publishGame(store, 21718245);
+    const historical = new MemoryPropsObjectStore();
+    const artifact = buildRestorationArtifact({
+      gameId: '21717922',
+      snapshots: [cell(SNAPSHOT_COLUMNS, {
+        id: '1',
+        game_id: '21717922',
+        player_id: '17',
+        player_name: 'Neto',
+        sportsbook: 'draftkings',
+        prop_type: 'points',
+        market_type: 'over_under',
+        side: 'over',
+        line_value: '20.5',
+        odds_american: '-110',
+        fetched_at: '2026-10-21 21:58:59.703+00',
+      })],
+      closing: [cell(CLOSING_COLUMNS, {
+        game_id: '21717922',
+        player_id: '17',
+        player_name: 'Neto',
+        sportsbook: 'draftkings',
+        prop_type: 'points',
+        market_type: 'over_under',
+        side: 'over',
+        line_value: '20.5',
+        odds_american: '-110',
+        decision_at: '2026-10-21 23:00:00.125+00',
+        game_start_time: '2026-10-22 00:00:00+00',
+        materialized_at: '2026-10-22 01:00:00+00',
+        decision_clock: null,
+      })],
+      firstSeen: [cell(FIRST_SEEN_COLUMNS, {
+        game_id: '21717922',
+        player_id: '17',
+        sportsbook: 'draftkings',
+        prop_type: 'points',
+        market_type: 'over_under',
+        side: 'over',
+        line_value: '20.5',
+        first_seen_at: '2026-10-21 21:58:59.703+00',
+        first_seen_clock: 'pre_tip',
+        game_start_time: '2026-10-22 00:00:00+00',
+        materialized_at: '2026-10-22 01:00:00+00',
+      })],
+    });
+    await publishRestoration(historical, artifact, { coverageComplete: false });
+
+    const upcoming = await serve({
+      dateEt: TODAY,
+      gameId: '21718245',
+      store,
+      restorationStore: historical,
+    });
+    expect(upcoming.marketContext).toBe('live');
+    expect(upcoming.sourceTable).toBe('s3.player_prop_current');
+
+    const restored = await serve({
+      dateEt: '2026-10-21',
+      gameId: '21717922',
+      store,
+      restorationStore: historical,
+    });
+    expect(restored.marketContext).toBe('historical');
+    expect(restored.sourceTable).toBe('s3.props_source_restoration');
+    expect(restored.rows[0]?.lineValue).toBe(20.5);
+  });
+
+  it('distinguishes denied locate from missing and corrupt historical pointers', async () => {
+    const base = new MemoryPropsObjectStore();
+    const deniedStore = {
+      get: base.get.bind(base),
+      putIfAbsent: base.putIfAbsent.bind(base),
+      putPointer: base.putPointer.bind(base),
+      async locate() {
+        return 'denied' as const;
+      },
+    };
+    const denied = await serve({
+      dateEt: '2026-10-21',
+      gameId: '21718234',
+      store: { async get() { return null; } },
+      restorationStore: deniedStore,
+    });
+    expect(denied.marketContext).toBe('historical');
+    expect(denied.unavailableGames).toEqual([{ gameId: '21718234', reason: 'denied' }]);
+
+    const missing = await serve({
+      dateEt: '2026-10-21',
+      gameId: '21718234',
+      store: { async get() { return null; } },
+      restorationStore: new MemoryPropsObjectStore(),
+    });
+    expect(missing.unavailableGames).toEqual([{ gameId: '21718234', reason: 'missing' }]);
+
+    const corruptStore = new MemoryPropsObjectStore();
+    await corruptStore.putIfAbsent(
+      'historical-props/schema=props-source-restoration.v1/game=21718234/published.json',
+      Buffer.from('{'),
+      'application/json',
+    );
+    const corrupt = await serve({
+      dateEt: '2026-10-21',
+      gameId: '21718234',
+      store: { async get() { return null; } },
+      restorationStore: corruptStore,
+    });
+    expect(corrupt.unavailableGames).toEqual([{ gameId: '21718234', reason: 'corrupt' }]);
+  });
 });

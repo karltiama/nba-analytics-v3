@@ -328,9 +328,32 @@ describe('quick builds preview contract', () => {
     }
   });
 
+  it('accepts a valid current_stored_snapshot empty response without treating it as malformed', () => {
+    const payload = body({
+      status: 'empty',
+      emptyReason: 'NO_SUCCESSFUL_PULL',
+      builds: [],
+      snapshotClass: 'current_stored_snapshot',
+      limitations: ['Current stored board. Not a research snapshot.'],
+    });
+    const view = parseQuickBuildResponse(payload);
+    expect(view).not.toBeNull();
+    expect(view?.emptyReason).toBe('NO_SUCCESSFUL_PULL');
+    expect(view?.builds).toEqual([]);
+    const html = markup(view!);
+    expect(html).toContain('data-empty-reason="NO_SUCCESSFUL_PULL"');
+    expect(html).not.toContain('Jayson Tatum');
+    expect(html.toLowerCase()).not.toContain('could not be read');
+  });
+
   it('rejects a malformed payload instead of inventing a build', () => {
     expect(parseQuickBuildResponse({ status: 'ok' })).toBeNull();
     expect(parseQuickBuildResponse(body({ builds: [{ id: 'x' }] }))).toBeNull();
+    expect(
+      parseQuickBuildResponse(
+        body({ status: 'empty', emptyReason: 'NO_SUCCESSFUL_PULL', builds: [], snapshotClass: 'unknown_class' }),
+      ),
+    ).toBeNull();
     const idle = renderToStaticMarkup(createElement(QuickBuildsStatus, { model: initialPreviewModel() }));
     expect(idle).toContain('Nothing is requested until you do.');
     const loading = renderToStaticMarkup(

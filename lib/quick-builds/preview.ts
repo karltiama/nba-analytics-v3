@@ -417,7 +417,10 @@ export function formatObservationAge(ageMs: number): string | null {
 export function parseQuickBuildResponse(data: unknown): QuickBuildPreviewView | null {
   if (!isRecord(data)) return null;
   if (data.status !== 'ok' && data.status !== 'empty') return null;
-  if (data.snapshotClass !== 'research_snapshot') return null;
+  // Current-slate Quick Builds publish current_stored_snapshot; research path stays research_snapshot.
+  if (data.snapshotClass !== 'research_snapshot' && data.snapshotClass !== 'current_stored_snapshot') {
+    return null;
+  }
   if (typeof data.generatedAt !== 'string' || formatEtTimestamp(data.generatedAt) == null) return null;
   if (!Array.isArray(data.builds) || !Array.isArray(data.games)) return null;
   const emptyReason = data.emptyReason;
