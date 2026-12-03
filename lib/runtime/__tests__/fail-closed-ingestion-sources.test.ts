@@ -23,7 +23,6 @@ describe('fail-closed ingestion source guards', () => {
       'lambda/nightly-bdl-updater/index.ts',
       'lambda/odds-pre-game-snapshot/index.ts',
       'lambda/injuries-snapshot/index.ts',
-      'lambda/boxscore-scraper/index.ts',
       'lambda/player-props-snapshot/src/env.ts',
       'lambda/game-status-sync/index.ts',
       'lib/games/status-sync-lambda.ts',

@@ -51,7 +51,7 @@ export const FEED_SLA_HOURS = {
   game_odds: 24,
   player_props_controller: 12,
   player_props_worker: 12,
-  bbref_boxscore: 30,
+  bbref_boxscore: 0,
   advanced_postgame: 36,
   starters_lineups: 36,
   plays: 36,
@@ -123,11 +123,11 @@ export const INGESTION_FAMILY_CATALOG: IngestionFamilyCatalogEntry[] = [
   },
   {
     id: 'bbref_boxscore',
-    label: 'BBRef boxscore',
+    label: 'BBRef boxscore (retired)',
     defaultConfig: 'FROZEN',
     goatRequired: false,
-    deployedLambda: true,
-    freshnessSource: 'retired scraper; application does not read its tables',
+    deployedLambda: false,
+    freshnessSource: 'retired; scraper removed and application does not read its tables',
     pullRunTable: null,
   },
   {

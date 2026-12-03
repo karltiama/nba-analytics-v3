@@ -27,7 +27,6 @@ export function ingestionAwsResources(
   const injuries = env.OPS_LAMBDA_INJURIES ?? 'injuries-snapshot';
   const propsWorker = env.OPS_LAMBDA_PROPS_WORKER ?? 'nba-player-props-ingestion-lambda';
   const propsController = env.OPS_LAMBDA_PROPS_CONTROLLER ?? 'nba-player-props-controller-lambda';
-  const boxscore = env.OPS_LAMBDA_BOXSCORE ?? 'boxscore-scraper';
   const postgame = env.OPS_LAMBDA_POSTGAME ?? 'postgame-stage-worker';
   return {
     lambdas: [
@@ -68,13 +67,6 @@ export function ingestionAwsResources(
         id: 'player_props_worker',
         familyId: 'player_props_worker',
         functionName: propsWorker,
-        optional: false,
-      },
-      {
-        id: 'bbref_boxscore',
-        familyId: 'bbref_boxscore',
-        functionName: boxscore,
-        eventBridgeRules: [`${boxscore}-daily`],
         optional: false,
       },
       {

@@ -44,7 +44,8 @@ describe('ingestion alert routing (Phase 1B.4)', () => {
     for (const name of routed) {
       expect(byName.get(name), name).toMatch(/alarm_actions\s*=\s*local\.ingestion_alarm_actions/);
     }
-    for (const name of ['boxscore_scraper_errors', 'shadow_projection_errors', 'player_props_controller_low_coverage']) {
+    expect(byName.has('boxscore_scraper_errors')).toBe(false);
+    for (const name of ['shadow_projection_errors', 'player_props_controller_low_coverage']) {
       expect(byName.get(name), name).not.toMatch(/alarm_actions/);
     }
     for (const b of blocks(alerts, 'aws_cloudwatch_metric_alarm')) {

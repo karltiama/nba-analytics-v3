@@ -95,12 +95,11 @@ async function findMissingGames(teamAbbr: string) {
     
     if (withPlayerStats.length > 0) {
       console.log(`\n💡 ${withPlayerStats.length} games have player stats but need team stats aggregation.`);
-      console.log(`   Run: tsx scripts/populate-bbref-stats.ts --teams-only`);
+      console.log(`   Basketball Reference team-stat scripts are retired.`);
     }
     
     if (withoutPlayerStats.length > 0) {
-      console.log(`\n💡 ${withoutPlayerStats.length} games need to be scraped from Basketball Reference.`);
-      console.log(`   Run: tsx scripts/batch-scrape-missing-bbref-games.ts --team ${teamAbbr}`);
+      console.log(`\n💡 ${withoutPlayerStats.length} games have no Basketball Reference rows. The scraper is retired.`);
     }
   }
   

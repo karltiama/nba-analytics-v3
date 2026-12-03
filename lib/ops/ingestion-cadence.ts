@@ -39,9 +39,9 @@ export const INGESTION_CADENCE: Record<IngestionFamilyId, CadenceSpec> = {
     source: 'SQS-driven; no schedule cadence',
   },
   bbref_boxscore: {
-    intervalHours: 24,
-    graceHours: 6,
-    source: 'EventBridge daily 08:00 UTC',
+    intervalHours: null,
+    graceHours: 0,
+    source: 'retired; no schedule',
   },
   advanced_postgame: { intervalHours: null, graceHours: 0, source: 'MANUAL_ONLY' },
   starters_lineups: { intervalHours: null, graceHours: 0, source: 'MANUAL_ONLY' },

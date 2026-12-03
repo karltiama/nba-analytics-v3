@@ -2,7 +2,7 @@ Terraform is the source of truth for ingestion infrastructure (reconciled 2026-1
 
 # Terraform – AWS Lambdas (ingestion jobs)
 
-Terraform setup to manage the **nightly-bdl-updater**, **odds-pre-game-snapshot**, **injuries-snapshot**, **player-props** (controller + worker), and **boxscore-scraper** Lambdas and their optional schedules.
+Terraform setup to manage the **nightly-bdl-updater**, **odds-pre-game-snapshot**, **injuries-snapshot**, and **player-props** (controller + worker) Lambdas and their optional schedules. The Basketball Reference boxscore scraper is retired and is not recreated by apply.
 
 ## Prerequisites
 
@@ -26,7 +26,6 @@ cd lambda/nightly-bdl-updater && npm install && npm run build
 cd ../odds-pre-game-snapshot && npm install && npm run build
 cd ../injuries-snapshot && npm install && npm run build
 cd ../player-props-snapshot && npm install && npm run build
-cd ../boxscore-scraper && npm install && npm run build
 cd ../..
 ```
 
@@ -51,7 +50,7 @@ If you don’t use a `terraform.tfvars` file, set variables via `-var` or `TF_VA
 
 **nightly-bdl-updater:** **lambda_function_name**, **lambda_timeout**, **lambda_memory_size**, **lambda_env** (sensitive), **enable_schedule**, **schedule_cron**.
 
-**boxscore-scraper:** **boxscore_lambda_function_name**, **boxscore_lambda_timeout** (default 900), **boxscore_lambda_memory_size** (default 1024), **boxscore_lambda_env** (sensitive; `SUPABASE_DB_URL` + freeze flags), **boxscore_enable_schedule**, **boxscore_schedule_cron** (`cron(0 8 * * ? *)` = 03:00 ET).
+**Retired:** `boxscore_*` variables remain so existing tfvars load. No resource reads them.
 
 ## Optional: enable EventBridge schedules
 
@@ -85,9 +84,7 @@ After apply:
 - **schedule_rule_name** / **schedule_rule_arn** – Set when `enable_schedule` is true.
 - **odds_lambda_function_name** / **odds_lambda_function_arn** – odds-pre-game-snapshot.
 - **odds_schedule_rule_name** / **odds_schedule_rule_arn** – Set when `odds_enable_schedule` is true.
-- **boxscore_lambda_function_name** / **boxscore_lambda_function_arn** – boxscore-scraper.
-- **boxscore_schedule_rule_name** / **boxscore_schedule_rule_arn** – Set when `boxscore_enable_schedule` is true.
-- **nightly_bdl_errors_alarm_name** / **odds_pre_game_errors_alarm_name** / **boxscore_scraper_errors_alarm_name** – AWS/Lambda Errors alarms.
+- **nightly_bdl_errors_alarm_name** / **odds_pre_game_errors_alarm_name** – AWS/Lambda Errors alarms.
 
 ## Player props fanout pipeline
 
@@ -123,7 +120,7 @@ Player props now run as **controller + per-game workers**:
 4. Observe CloudWatch alarms:
    - `nba-player-props-worker-failures`
    - `nba-player-props-controller-low-coverage`
-   - `nba-nightly-bdl-updater-errors` / `nba-odds-pre-game-snapshot-errors` / `nba-boxscore-scraper-errors` (`AWS/Lambda` Errors)
+   - `nba-nightly-bdl-updater-errors` / `nba-odds-pre-game-snapshot-errors` (`AWS/Lambda` Errors)
 5. Keep old schedule disabled after fanout has stable coverage for at least one slate.
 
 ### Closing pull (CLV)
@@ -162,12 +159,9 @@ Budget: 15 games × 6 collections × 3 pages = 270 planned requests against the 
 
 Do not change model coefficients, window IDs or the snapshot policy without versioning the experiment.
 
-## Boxscore scraper
+## Basketball Reference scraper
 
-1. **Build before apply:** `cd lambda/boxscore-scraper && npm install && npm run build`
-2. Set `boxscore_lambda_env` (`SUPABASE_DB_URL`; freeze flags `DATA_MODE` / `OFFSEASON_MODE` / `CRON_DRY_RUN`).
-3. Optional schedule: `boxscore_enable_schedule = true` and `boxscore_schedule_cron = "cron(0 8 * * ? *)"` (03:00 ET).
-4. **Do not full-apply** while `player_props_enable_schedule = true` in live tfvars if those Scheduler rules must stay DISABLED. Use `-target` for boxscore + error alarms.
+Retired. Apply does not build or schedule `boxscore-scraper`. Do not perform an unrestricted apply when player-props schedules must stay as they are.
 
 ## Scoreboard collector (display-only, prepared)
 

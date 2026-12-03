@@ -33,13 +33,12 @@ describe('13I.2 Terraform apply boundaries', () => {
   it('deployed Lambdas package from .package and hash bundle JS', () => {
     const src = read('infra/lambda.tf');
     expect(src).toMatch(/lambda\/nightly-bdl-updater\/\.package"/);
-    expect(src).toMatch(/lambda\/odds-pre-game-snapshot\/\.package"/);
+    expect(src).toMatch(/lambda\/odds-pre-game-snapshot\/\.package\/dist"/);
     expect(src).toMatch(/lambda\/injuries-snapshot\/\.package"/);
-    expect(src).toMatch(/lambda\/player-props-snapshot\/\.package"/);
-    expect(src).toMatch(/lambda\/boxscore-scraper\/\.package"/);
-    expect(src).toMatch(
-      /filebase64sha256\("\$\{path\.module\}\/\.\.\/lambda\/nightly-bdl-updater\/\.package\/dist\/index\.js"\)/
-    );
+    expect(src).toMatch(/lambda\/player-props-snapshot\/\.package\/dist"/);
+    expect(src).not.toMatch(/boxscore_scraper/);
+    expect(src).not.toMatch(/lambda\/boxscore-scraper/);
+    expect(src).toMatch(/source_code_hash\s*=\s*data\.archive_file\.nightly_bdl\.output_base64sha256/);
     expect(src).toMatch(/player_props_bundle_hash/);
     expect(src).not.toMatch(/source_dir\s*=\s*"\$\{path\.module\}\/\.\.\/lambda\/nightly-bdl-updater"/);
   });

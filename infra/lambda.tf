@@ -24,7 +24,6 @@ locals {
     odds             = var.live_ingestion_enabled && var.odds_execution_enabled
     injuries         = var.live_ingestion_enabled && var.injuries_execution_enabled
     player_props     = var.live_ingestion_enabled && var.player_props_execution_enabled
-    boxscore         = var.live_ingestion_enabled && var.boxscore_execution_enabled
     game_status_sync = var.live_ingestion_enabled && var.game_status_sync_execution_enabled
     postgame         = var.live_ingestion_enabled && var.postgame_execution_enabled
     shadow           = var.live_ingestion_enabled && var.shadow_execution_enabled
@@ -34,7 +33,6 @@ locals {
   odds_schedule_state               = contains(local.essential_ingestion_schedule_allowlist, "odds") ? "ENABLED" : (local.ingestion_schedule_lock ? "DISABLED" : (local.family_schedule_enabled.odds ? "ENABLED" : "DISABLED"))
   injuries_schedule_state           = contains(local.essential_ingestion_schedule_allowlist, "injuries") ? "ENABLED" : (local.ingestion_schedule_lock ? "DISABLED" : (local.family_schedule_enabled.injuries ? "ENABLED" : "DISABLED"))
   player_props_schedule_state       = contains(local.essential_ingestion_schedule_allowlist, "player_props") ? "ENABLED" : (local.ingestion_schedule_lock ? "DISABLED" : (local.family_schedule_enabled.player_props ? "ENABLED" : "DISABLED"))
-  boxscore_schedule_state           = contains(local.essential_ingestion_schedule_allowlist, "boxscore") ? "ENABLED" : (local.ingestion_schedule_lock ? "DISABLED" : (local.family_schedule_enabled.boxscore ? "ENABLED" : "DISABLED"))
   game_status_sync_schedule_state   = contains(local.essential_ingestion_schedule_allowlist, "game_status_sync") ? "ENABLED" : (local.ingestion_schedule_lock ? "DISABLED" : (local.family_schedule_enabled.game_status_sync ? "ENABLED" : "DISABLED"))
   shadow_schedule_state             = contains(local.essential_ingestion_schedule_allowlist, "shadow") ? "ENABLED" : (local.ingestion_schedule_lock ? "DISABLED" : (local.family_schedule_enabled.shadow ? "ENABLED" : "DISABLED"))
   scoreboard_schedule_state         = contains(local.essential_ingestion_schedule_allowlist, "scoreboard") ? "ENABLED" : (local.ingestion_schedule_lock ? "DISABLED" : (local.family_schedule_enabled.scoreboard ? "ENABLED" : "DISABLED"))
@@ -679,51 +677,5 @@ resource "aws_lambda_permission" "allow_scheduler_player_props" {
   principal     = "scheduler.amazonaws.com"
 }
 
-# -----------------------------------------------------------------------------
-# Lambda: boxscore-scraper (run "npm install && npm run build" in lambda/boxscore-scraper first)
-# -----------------------------------------------------------------------------
-data "archive_file" "boxscore_scraper" {
-  type        = "zip"
-  source_dir  = "${path.module}/../lambda/boxscore-scraper/.package"
-  output_path = "${path.module}/boxscore-scraper.zip"
-  excludes    = ["*.zip", "*.map", "rollback", "rollback/**", "node_modules", "node_modules/**"]
-}
-
-resource "aws_lambda_function" "boxscore_scraper" {
-  filename         = data.archive_file.boxscore_scraper.output_path
-  function_name    = var.boxscore_lambda_function_name
-  role             = aws_iam_role.lambda_boxscore_execution.arn
-  handler          = "dist/index.handler"
-  runtime          = "nodejs22.x"
-  timeout          = var.boxscore_lambda_timeout
-  memory_size      = var.boxscore_lambda_memory_size
-  source_code_hash = filebase64sha256("${path.module}/../lambda/boxscore-scraper/.package/dist/index.js")
-
-  environment {
-    variables = merge(local.ingestion_freeze_defaults, var.boxscore_lambda_env)
-  }
-}
-
-resource "aws_cloudwatch_event_rule" "boxscore_schedule" {
-  count               = var.boxscore_enable_schedule ? 1 : 0
-  name                = "${var.boxscore_lambda_function_name}-daily"
-  description         = "Daily trigger for ${var.boxscore_lambda_function_name} at 08:00 UTC (03:00 ET)"
-  schedule_expression = var.boxscore_schedule_cron
-  state               = local.boxscore_schedule_state
-}
-
-resource "aws_cloudwatch_event_target" "boxscore_scraper" {
-  count     = var.boxscore_enable_schedule ? 1 : 0
-  rule      = aws_cloudwatch_event_rule.boxscore_schedule[0].name
-  target_id = "boxscore-scraper"
-  arn       = aws_lambda_function.boxscore_scraper.arn
-}
-
-resource "aws_lambda_permission" "allow_eventbridge_boxscore" {
-  count         = var.boxscore_enable_schedule ? 1 : 0
-  statement_id  = "allow-eventbridge-invoke-boxscore"
-  action        = "lambda:InvokeFunction"
-  function_name = aws_lambda_function.boxscore_scraper.function_name
-  principal     = "events.amazonaws.com"
-  source_arn    = aws_cloudwatch_event_rule.boxscore_schedule[0].arn
-}
+# Basketball Reference boxscore-scraper is retired. The variables remain so
+# existing tfvars still load, and no resource reads them.

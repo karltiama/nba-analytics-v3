@@ -55,7 +55,7 @@ At a high level:
 | BallDontLie odds | `lambda/odds-pre-game-snapshot` | `analytics.game_odds_*` |
 | BallDontLie injuries | `lambda/injuries-snapshot` | `analytics.player_injury_status_*` |
 | BallDontLie player props | `lambda/player-props-snapshot` | `analytics.player_props_current` and related tables |
-| Basketball Reference (optional) | `lambda/boxscore-scraper` / `scripts/` | `bbref_*` tables |
+| Basketball Reference | retired | archived; no active writer |
 
 ---
 
