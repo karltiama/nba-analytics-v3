@@ -36,10 +36,14 @@ describe('getPlayerPropModelInputs (Phase 2.2 fail-closed)', () => {
       games: [
         {
           game_id: '1',
+          start_time: '2026-12-01T00:00:00.000Z',
           points: 22,
           rebounds: 5,
           assists: 4,
           three_pointers_made: 2,
+          minutes: 30,
+          field_goals_attempted: 18,
+          free_throws_attempted: 4,
         },
       ],
     });
@@ -47,7 +51,7 @@ describe('getPlayerPropModelInputs (Phase 2.2 fail-closed)', () => {
     await getPlayerPropModelInputs('p1');
 
     expect(mockSeasonStats).toHaveBeenCalledWith('p1', '2026');
-    expect(mockGames).toHaveBeenCalledWith('p1', '2026', 10);
+    expect(mockGames).toHaveBeenCalledWith('p1', '2026', 40);
     expect(mockSeasonStats.mock.calls[0][1]).not.toBeNull();
   });
 
@@ -87,8 +91,28 @@ describe('getPlayerPropModelInputs (Phase 2.2 fail-closed)', () => {
     });
     mockGames.mockResolvedValue({
       games: [
-        { game_id: '1', points: 22, rebounds: 5, assists: 4, three_pointers_made: 2 },
-        { game_id: '2', points: 18, rebounds: 6, assists: 3, three_pointers_made: 1 },
+        {
+          game_id: '1',
+          start_time: '2026-12-01T00:00:00.000Z',
+          points: 22,
+          rebounds: 5,
+          assists: 4,
+          three_pointers_made: 2,
+          minutes: 30,
+          field_goals_attempted: 18,
+          free_throws_attempted: 4,
+        },
+        {
+          game_id: '2',
+          start_time: '2026-11-28T00:00:00.000Z',
+          points: 18,
+          rebounds: 6,
+          assists: 3,
+          three_pointers_made: 1,
+          minutes: 28,
+          field_goals_attempted: 16,
+          free_throws_attempted: 2,
+        },
       ],
     });
 

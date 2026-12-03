@@ -3,9 +3,14 @@
  *
  * Fail-closed for the active analytics season: never silently uses prior-season rows
  * or fabricates L10 / sample counts when active-season data is missing.
+ * L5/L10 use the same played-counting contract as player-page recent form
+ * (`isPlayedCountingLog`): DNP / zero-minute nonparticipation is excluded;
+ * legitimate scoreless appearances remain. Retrieval overshoots the window so a
+ * DNP inside the newest raw N cannot starve older eligible games.
  */
 
 import { getAnalyticsPlayerSeasonStats, getAnalyticsPlayerGames } from '@/lib/players/analytics-queries';
+import { isPlayedCountingLog } from '@/lib/players/recent-windows';
 import type { GameLog } from '@/lib/players/types';
 import { getAnalyticsSeason } from '@/lib/season';
 import {
@@ -16,6 +21,11 @@ import {
   type StabilitySignals,
   isComboPropType,
 } from '@/lib/betting/track-b1-policy';
+
+/** Same overshoot as `getAnalyticsRecentForm` so L10 can refill after DNP exclusion. */
+export const MODEL_INPUT_FETCH_LIMIT = 40;
+export const MODEL_INPUT_L10_LIMIT = 10;
+export const MODEL_INPUT_L5_LIMIT = 5;
 
 /** Same as `propTypeToStatKey` — use to know if a slip leg’s prop text maps to the EV model. */
 export function resolvePropStatKey(propType: string): PropStatSeriesKey | null {
@@ -98,22 +108,108 @@ function stddev(values: (number | null)[]): number {
   return Math.sqrt(Math.max(variance, 0));
 }
 
+/** Sum only when every part is present; missing stays missing (not coerced to zero). */
+function sumPresent(values: Array<number | null | undefined>): number | null {
+  let total = 0;
+  for (const value of values) {
+    if (value == null || !Number.isFinite(value)) return null;
+    total += value;
+  }
+  return total;
+}
+
+function windowStats(games: readonly GameLog[]): ModelInputStats {
+  return {
+    pts: avg(games.map((g) => g.points)),
+    reb: avg(games.map((g) => g.rebounds)),
+    ast: avg(games.map((g) => g.assists)),
+    threes: avg(games.map((g) => g.three_pointers_made)),
+    pra: avg(games.map((g) => sumPresent([g.points, g.rebounds, g.assists]))),
+    pa: avg(games.map((g) => sumPresent([g.points, g.assists]))),
+    pr: avg(games.map((g) => sumPresent([g.points, g.rebounds]))),
+    ra: avg(games.map((g) => sumPresent([g.rebounds, g.assists]))),
+  };
+}
+
+function windowStdDev(games: readonly GameLog[]): ModelInputStats {
+  return {
+    pts: stddev(games.map((g) => g.points)),
+    reb: stddev(games.map((g) => g.rebounds)),
+    ast: stddev(games.map((g) => g.assists)),
+    threes: stddev(games.map((g) => g.three_pointers_made)),
+    pra: stddev(games.map((g) => sumPresent([g.points, g.rebounds, g.assists]))),
+    pa: stddev(games.map((g) => sumPresent([g.points, g.assists]))),
+    pr: stddev(games.map((g) => sumPresent([g.points, g.rebounds]))),
+    ra: stddev(games.map((g) => sumPresent([g.rebounds, g.assists]))),
+  };
+}
+
+/**
+ * Newest eligible played Finals first. `asOf` drops logs that start after the
+ * evaluation cutoff so historical as-of calculations cannot see later games.
+ * Does not invent games when fewer than `limit` played rows exist.
+ */
+export function selectPlayedModelGames(
+  games: readonly GameLog[],
+  options?: { asOf?: string; limit?: number }
+): GameLog[] {
+  const limit = options?.limit ?? MODEL_INPUT_L10_LIMIT;
+  const asOf = options?.asOf;
+  const seen = new Set<string>();
+  return games
+    .map((game, index) => ({ game, index }))
+    .filter(({ game }) =>
+      isPlayedCountingLog({
+        points: game.points,
+        rebounds: game.rebounds,
+        assists: game.assists,
+        minutes: game.minutes,
+        fieldGoalsAttempted: game.field_goals_attempted,
+        threePointersMade: game.three_pointers_made,
+        freeThrowsAttempted: game.free_throws_attempted,
+      })
+    )
+    .filter(({ game }) => asOf == null || !game.start_time || game.start_time <= asOf)
+    .sort((left, right) => {
+      const byTime = (right.game.start_time || '').localeCompare(left.game.start_time || '');
+      if (byTime !== 0) return byTime;
+      if (left.game.start_time || right.game.start_time) {
+        return right.game.game_id.localeCompare(left.game.game_id);
+      }
+      return left.index - right.index;
+    })
+    .filter(({ game }) => {
+      if (seen.has(game.game_id)) return false;
+      seen.add(game.game_id);
+      return true;
+    })
+    .slice(0, limit)
+    .map(({ game }) => game);
+}
+
 /**
  * Returns last10 and season averages for pts, reb, ast, threes, pra for the **active**
  * analytics season only. Returns `null` when that season has no usable stats/games
  * (fail-closed — no prior-season fallback, no invented L10).
  */
-export async function getPlayerPropModelInputs(playerId: string): Promise<PlayerPropModelInputs | null> {
+export async function getPlayerPropModelInputs(
+  playerId: string,
+  options?: { asOf?: string }
+): Promise<PlayerPropModelInputs | null> {
   const seasonKey = getAnalyticsSeason();
   const [seasonStats, gamesData] = await Promise.all([
     getAnalyticsPlayerSeasonStats(playerId, seasonKey),
-    getAnalyticsPlayerGames(playerId, seasonKey, 10),
+    getAnalyticsPlayerGames(playerId, seasonKey, MODEL_INPUT_FETCH_LIMIT),
   ]);
 
-  const games = gamesData.games ?? [];
+  const rawGames = gamesData.games ?? [];
+  const games = selectPlayedModelGames(rawGames, {
+    asOf: options?.asOf,
+    limit: MODEL_INPUT_L10_LIMIT,
+  });
   const seasonGamesPlayed = seasonStats.games_played ?? seasonStats.games_active ?? 0;
 
-  // Fail closed: need active-season averages and at least one Final log for L-window stats.
+  // Fail closed: need active-season averages and at least one played Final for L-window stats.
   if (!seasonGamesPlayed || seasonGamesPlayed <= 0 || games.length === 0) {
     return null;
   }
@@ -139,49 +235,9 @@ export async function getPlayerPropModelInputs(playerId: string): Promise<Player
     ra: seasonRa,
   };
 
-  const last10Pts = avg(games.map((g) => g.points));
-  const last10Reb = avg(games.map((g) => g.rebounds));
-  const last10Ast = avg(games.map((g) => g.assists));
-  const last10Threes = avg(games.map((g) => g.three_pointers_made));
-  const last10Pra = avg(
-    games.map((g) => (g.points ?? 0) + (g.rebounds ?? 0) + (g.assists ?? 0))
-  );
-  const last10Pa = avg(games.map((g) => (g.points ?? 0) + (g.assists ?? 0)));
-  const last10Pr = avg(games.map((g) => (g.points ?? 0) + (g.rebounds ?? 0)));
-  const last10Ra = avg(games.map((g) => (g.rebounds ?? 0) + (g.assists ?? 0)));
-
-  const last10: ModelInputStats = {
-    pts: last10Pts,
-    reb: last10Reb,
-    ast: last10Ast,
-    threes: last10Threes,
-    pra: last10Pra,
-    pa: last10Pa,
-    pr: last10Pr,
-    ra: last10Ra,
-  };
-
-  const last5: ModelInputStats = {
-    pts: avg(games.slice(0, 5).map((g) => g.points)),
-    reb: avg(games.slice(0, 5).map((g) => g.rebounds)),
-    ast: avg(games.slice(0, 5).map((g) => g.assists)),
-    threes: avg(games.slice(0, 5).map((g) => g.three_pointers_made)),
-    pra: avg(games.slice(0, 5).map((g) => (g.points ?? 0) + (g.rebounds ?? 0) + (g.assists ?? 0))),
-    pa: avg(games.slice(0, 5).map((g) => (g.points ?? 0) + (g.assists ?? 0))),
-    pr: avg(games.slice(0, 5).map((g) => (g.points ?? 0) + (g.rebounds ?? 0))),
-    ra: avg(games.slice(0, 5).map((g) => (g.rebounds ?? 0) + (g.assists ?? 0))),
-  };
-
-  const std10: ModelInputStats = {
-    pts: stddev(games.slice(0, 10).map((g) => g.points)),
-    reb: stddev(games.slice(0, 10).map((g) => g.rebounds)),
-    ast: stddev(games.slice(0, 10).map((g) => g.assists)),
-    threes: stddev(games.slice(0, 10).map((g) => g.three_pointers_made)),
-    pra: stddev(games.slice(0, 10).map((g) => (g.points ?? 0) + (g.rebounds ?? 0) + (g.assists ?? 0))),
-    pa: stddev(games.slice(0, 10).map((g) => (g.points ?? 0) + (g.assists ?? 0))),
-    pr: stddev(games.slice(0, 10).map((g) => (g.points ?? 0) + (g.rebounds ?? 0))),
-    ra: stddev(games.slice(0, 10).map((g) => (g.rebounds ?? 0) + (g.assists ?? 0))),
-  };
+  const last10 = windowStats(games);
+  const last5 = windowStats(games.slice(0, MODEL_INPUT_L5_LIMIT));
+  const std10 = windowStdDev(games);
 
   const provenance = inputWindowProvenance(games);
   return {
