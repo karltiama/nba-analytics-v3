@@ -4,14 +4,29 @@
     "module": "commonjs",
     "lib": ["ES2022"],
     "outDir": "./dist",
-    "rootDir": "./",
+    "rootDir": "../..",
     "strict": true,
     "esModuleInterop": true,
     "skipLibCheck": true,
     "forceConsistentCasingInFileNames": true,
     "resolveJsonModule": true,
-    "moduleResolution": "node"
+    "moduleResolution": "node",
+    "paths": {
+      "@/*": ["../../*"]
+    }
   },
-  "include": ["index.ts", "leave-report.ts", "ingest-plan.ts", "bdl-live-rate-limit.ts", "bdl-live-rate-limit-dynamo.ts", "identity-sql.ts", "classify-sql-rows.ts"],
+  "include": [
+    "index.ts",
+    "leave-report.ts",
+    "ingest-plan.ts",
+    "collector-persist.ts",
+    "schema-capability.ts",
+    "pull-pages.ts",
+    "bdl-live-rate-limit.ts",
+    "bdl-live-rate-limit-dynamo.ts",
+    "identity-sql.ts",
+    "classify-sql-rows.ts",
+    "storage-gate.ts"
+  ],
   "exclude": ["node_modules", "dist"]
 }

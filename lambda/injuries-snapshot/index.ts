@@ -59,6 +59,11 @@ import {
   IDENTITY_QUARANTINE_SQL,
 } from './identity-sql';
 import { classifyFromSqlRows } from './classify-sql-rows';
+import {
+  admitInjuryInvocation,
+  measureInjuryCluster,
+  type InjuryStorageDecision,
+} from './storage-gate';
 
 // ============================================
 // CONFIGURATION
@@ -548,9 +553,13 @@ async function transformInTransaction(
 // LAMBDA HANDLER
 // ============================================
 
-export const handler = async (_event?: unknown, context?: { getRemainingTimeInMillis?: () => number }) => {
+export const handler = async (
+  _event?: unknown,
+  context?: { getRemainingTimeInMillis?: () => number; awsRequestId?: string }
+) => {
   const remainingMs = context?.getRemainingTimeInMillis?.();
   runDeadlineMs = remainingMs != null ? Date.now() + remainingMs - DEADLINE_MARGIN_MS : undefined;
+  const admitted: { current: InjuryStorageDecision | null } = { current: null };
   try {
     console.log('Starting injuries snapshot (BallDontLie /nba/v1/player_injuries)...');
 
@@ -567,6 +576,36 @@ export const handler = async (_event?: unknown, context?: { getRemainingTimeInMi
           dataMode: DATA_MODE,
           offseasonMode: OFFSEASON_MODE,
           cronDryRun: CRON_DRY_RUN,
+          timestamp: new Date().toISOString(),
+        }),
+      };
+    }
+
+    admitted.current = await admitInjuryInvocation({
+      env: process.env,
+      now: new Date().toISOString(),
+      invocationId: context?.awsRequestId ?? '',
+      measureCluster: () => measureInjuryCluster(pool),
+    });
+    if (admitted.current.mode !== 'normal') {
+      console.log(
+        JSON.stringify({
+          evt: 'injury_acquisition',
+          success: false,
+          status: 'STORAGE_HALT',
+          reason: admitted.current.reason,
+          pressure: admitted.current.pressure,
+          boundBytes: admitted.current.boundBytes,
+        })
+      );
+      return {
+        statusCode: 503,
+        body: JSON.stringify({
+          success: false,
+          status: 'STORAGE_HALT',
+          reason: admitted.current.reason,
+          pressure: admitted.current.pressure,
+          boundBytes: admitted.current.boundBytes,
           timestamp: new Date().toISOString(),
         }),
       };
@@ -623,6 +662,21 @@ export const handler = async (_event?: unknown, context?: { getRemainingTimeInMi
       pullRecordedSuccess = true;
       const persist = await persistCollectorExtras(transformResult.collectorExtras);
 
+      console.log(
+        JSON.stringify({
+          evt: 'injury_acquisition',
+          success: true,
+          status: 'COMPLETE',
+          pullRunId,
+          rowsFetched: rows.length,
+          rowsStored: stored,
+          currentUpserts: transformResult.current,
+          historyInserts: transformResult.history,
+          removed: transformResult.removed,
+          boundBytes: admitted.current.boundBytes,
+        })
+      );
+
       return {
         statusCode: 200,
         body: JSON.stringify({
@@ -643,6 +697,7 @@ export const handler = async (_event?: unknown, context?: { getRemainingTimeInMi
             membershipPersisted: persist.membershipPersisted,
             healthColumnsPersisted: persist.healthColumnsPersisted,
           },
+          boundBytes: admitted.current.boundBytes,
           timestamp: new Date().toISOString(),
         }),
       };
@@ -709,6 +764,8 @@ export const handler = async (_event?: unknown, context?: { getRemainingTimeInMi
         timestamp: new Date().toISOString(),
       }),
     };
+  } finally {
+    await admitted.current?.settle().catch(() => undefined);
   }
 };
 
