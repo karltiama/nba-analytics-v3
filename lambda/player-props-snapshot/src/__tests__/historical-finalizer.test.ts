@@ -311,6 +311,39 @@ describe('historical finalizer entry', () => {
     expect(sent).toEqual(['list', 'list']);
   });
 
+  it('treats AccessDenied on a missing writable published.json as absence', async () => {
+    const denied = Object.assign(new Error('AccessDenied'), {
+      name: 'AccessDenied',
+      $metadata: { httpStatusCode: 403 },
+    });
+    const client = {
+      send: async (cmd: { constructor?: { name?: string }; input?: { Key?: string } }) => {
+        const name = cmd?.constructor?.name ?? '';
+        const key = cmd?.input?.Key ?? '';
+        if (name.includes('GetObject') || key.includes('published.json') || key.includes('/objects/')) {
+          throw denied;
+        }
+        throw denied;
+      },
+    };
+    const store = productionPropsObjectStore(client as never, 'nba-analytics-data-260029269390');
+    await expect(
+      store.get('historical-props/schema=props-observations.v1/game=21718234/published.json', 4096)
+    ).resolves.toBeNull();
+    await expect(
+      store.get('historical-props/schema=props-research.v2/game=21718234/published.json', 4096)
+    ).resolves.toBeNull();
+    await expect(
+      store.get(
+        'historical-props/schema=props-observations.v1/game=21718234/objects/2440ff3911507e729b6c4efe5071548c41a12915791cfbd6f2a2039fa5d13e7e.json.gz',
+        4096
+      )
+    ).rejects.toMatchObject({ code: 'not_covered' });
+    await expect(
+      store.get('historical-props/schema=props-source-restoration.v1/game=21718234/published.json', 4096)
+    ).rejects.toMatchObject({ code: 'not_covered' });
+  });
+
   it('passes an older pending game and finalizes the newer game', async () => {
     const newer = await archivesFor('940302');
     const seen: string[] = [];

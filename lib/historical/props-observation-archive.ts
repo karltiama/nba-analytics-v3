@@ -352,6 +352,9 @@ export function productionPropsObjectStore(client: S3Client, bucket: string): Pr
         const status = (err as { $metadata?: { httpStatusCode?: number }; name?: string }).$metadata?.httpStatusCode;
         const name = err instanceof Error ? err.name : '';
         if (status === 403 || name === 'AccessDenied') {
+          // Prefix-conditioned ListBucket makes missing keys look like AccessDenied.
+          // For create-only published.json pointers we may Get, treat that as absence.
+          if (/\/published\.json$/.test(key) && writable(key)) return null;
           throw new PropsArchiveError('not_covered', 'production props archive read was denied and does not prove the object is absent');
         }
         throw err;
