@@ -7,6 +7,7 @@ import { OnboardingGate } from '@/components/betting/OnboardingGate';
 import { GuidanceHost } from '@/components/onboarding/GuidanceHost';
 import { SiteFooter } from '@/components/layout/SiteFooter';
 import { shouldShowLayoutHeader } from '@/components/betting/betting-shell-paths';
+import { AppQueryProvider } from '@/lib/query/provider';
 
 /**
  * Shared chrome for betting primary destinations (incl. /teams).
@@ -38,26 +39,28 @@ export function BettingAppShell({ children }: { children: React.ReactNode }) {
   const showLayoutHeader = shouldShowLayoutHeader(pathname);
 
   return (
-    <div className="min-h-screen bg-[#f7f9f7] text-[#063f46] flex flex-col">
-      {offseason ? (
-        <div className="border-b border-[#DCE9EA] bg-[#55ddb1]/20" data-season-notice="offseason">
-          <div className="max-w-[1800px] mx-auto px-4 sm:px-6 lg:px-8 py-2">
-            <p className="text-xs sm:text-sm text-[#063f46]">
-              NBA analytics is in offseason mode. Live props and scheduler-driven updates are paused while we improve
-              the platform for next season. Historical data, backtests, and saved research remain available.
-            </p>
+    <AppQueryProvider>
+      <div className="min-h-screen bg-[#f7f9f7] text-[#063f46] flex flex-col">
+        {offseason ? (
+          <div className="border-b border-[#DCE9EA] bg-[#55ddb1]/20" data-season-notice="offseason">
+            <div className="max-w-[1800px] mx-auto px-4 sm:px-6 lg:px-8 py-2">
+              <p className="text-xs sm:text-sm text-[#063f46]">
+                NBA analytics is in offseason mode. Live props and scheduler-driven updates are paused while we improve
+                the platform for next season. Historical data, backtests, and saved research remain available.
+              </p>
+            </div>
           </div>
-        </div>
-      ) : null}
-      {showLayoutHeader && (
-        <Header />
-      )}
-      <div className="flex-1 min-w-0">{children}</div>
-      <SiteFooter />
-      <Suspense fallback={null}>
-        <OnboardingGate />
-        <GuidanceHost />
-      </Suspense>
-    </div>
+        ) : null}
+        {showLayoutHeader && (
+          <Header />
+        )}
+        <div className="flex-1 min-w-0">{children}</div>
+        <SiteFooter />
+        <Suspense fallback={null}>
+          <OnboardingGate />
+          <GuidanceHost />
+        </Suspense>
+      </div>
+    </AppQueryProvider>
   );
 }

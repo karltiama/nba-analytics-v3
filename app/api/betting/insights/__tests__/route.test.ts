@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { NextRequest, NextResponse } from 'next/server';
 
-const { requireBettingAuth, getTrendingStripThrough } = vi.hoisted(() => ({
+const { requireBettingAuth, loadCachedInsightsRecentForm } = vi.hoisted(() => ({
   requireBettingAuth: vi.fn(),
-  getTrendingStripThrough: vi.fn(),
+  loadCachedInsightsRecentForm: vi.fn(),
 }));
 
 vi.mock('@/lib/auth/require-betting-auth', () => ({
@@ -14,16 +14,10 @@ vi.mock('@/lib/betting/queries', () => ({
   getTeamPaceRankings: async () => [],
   getTeamDefensiveRankings: async () => [],
   getDashboardSummary: async () => ({ total_games: 0, total_players: 0, latest_game_date: null }),
-  getTrendingPlayersFromAnalytics: async () => [
-    {
-      full_name: 'Jeremiah Fears',
-      trend_direction: 'up',
-      points_trend_pct: 125,
-      l5_avg_points: 31.8,
-      season_avg_points: 14.1,
-    },
-  ],
-  getTrendingStripThrough: (...args: unknown[]) => getTrendingStripThrough(...args),
+}));
+
+vi.mock('@/lib/betting/trending-strip-server', () => ({
+  loadCachedInsightsRecentForm: (...args: unknown[]) => loadCachedInsightsRecentForm(...args),
 }));
 
 import { GET } from '@/app/api/betting/insights/route';
@@ -56,7 +50,12 @@ describe('GET /api/betting/insights recent-form guard', () => {
   });
 
   it("hides last season's L5 from the Recent form tile and trend cards", async () => {
-    getTrendingStripThrough.mockResolvedValue('2026-06-13');
+    loadCachedInsightsRecentForm.mockResolvedValue({
+      through: '2026-06-13',
+      stale: true,
+      players: [],
+      calcVersion: 'strip-v2-played',
+    });
     const body = await load();
     const tile = body.widgets.find((w) => w.id === 'w-4')!;
     expect(tile.value).toBe('—');
@@ -66,7 +65,20 @@ describe('GET /api/betting/insights recent-form guard', () => {
   });
 
   it('shows the leader when the newest game is recent', async () => {
-    getTrendingStripThrough.mockResolvedValue('2026-11-02');
+    loadCachedInsightsRecentForm.mockResolvedValue({
+      through: '2026-11-02',
+      stale: false,
+      players: [
+        {
+          full_name: 'Jeremiah Fears',
+          trend_direction: 'up',
+          points_trend_pct: 125,
+          l5_avg_points: 31.8,
+          season_avg_points: 14.1,
+        },
+      ],
+      calcVersion: 'strip-v2-played',
+    });
     const body = await load();
     const tile = body.widgets.find((w) => w.id === 'w-4')!;
     expect(tile.value).toBe('Fears');
