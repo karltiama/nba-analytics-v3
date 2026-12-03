@@ -44,6 +44,12 @@ export const INGESTION_LAMBDA_BUNDLES = {
       'dist/worker.js': 'worker.ts',
     },
   },
+  'historical-finalizer': {
+    dir: 'lambda/player-props-snapshot',
+    entries: {
+      'finalizer/historical-finalizer.js': 'src/historical-finalizer.ts',
+    },
+  },
   'shadow-projection': {
     dir: 'lambda/shadow-projection',
     entries: { 'dist/index.js': 'index.ts' },
