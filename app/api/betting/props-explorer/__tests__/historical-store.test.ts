@@ -125,8 +125,9 @@ const finalizedPull: ArchivedPull = {
   pullRunId: '10',
   coverage: 'archived',
   archiveKey: 'pull-10',
-  observedAt: '2026-12-15T18:00:00.000Z',
-  controllerEnqueuedAt: '2026-12-15T17:00:00.000Z',
+  universe: 'closing',
+  observedAt: '2026-12-15T22:48:00.000Z',
+  controllerEnqueuedAt: '2026-12-15T22:47:00.000Z',
   observationClock: 'RESPONSE_RECEIVED',
   rows: [{
     playerId: 17,

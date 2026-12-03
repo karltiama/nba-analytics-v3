@@ -289,7 +289,8 @@ export function productionPropsObjectStore(client: S3Client, bucket: string): Pr
   if (bucket !== PRODUCTION_PROPS_BUCKET) {
     throw new PropsArchiveError('not_covered', 'production props archive refuses a different bucket');
   }
-  const writable = (key: string) => /^historical-props\/schema=props-(?:observations|research)\.v1\/game=[0-9]+\/(?:objects\/[0-9a-f]{64}\.json\.gz|published\.json)$/.test(key)
+  const writable = (key: string) => /^historical-props\/schema=props-observations\.v1\/game=[0-9]+\/(?:objects\/[0-9a-f]{64}\.json\.gz|published\.json)$/.test(key)
+    || /^historical-props\/schema=props-research\.v(?:1|2)\/game=[0-9]+\/(?:objects\/[0-9a-f]{64}\.json\.gz|published\.json)$/.test(key)
     || /^historical-props\/schema=props-publication-owner\.v1\/game=[0-9]+\/published\.json$/.test(key);
   const readable = (key: string) => writable(key)
     || /^historical-props\/schema=props-source-restoration\.v1\/game=[0-9]+\/(?:objects\/[0-9a-f]{64}\.json\.gz|published\.json)$/.test(key);

@@ -3,14 +3,14 @@
  *
  * props-observations.v1 is the analytical archive. It drops raw_json, replaces
  * the stored uuid with a derived id, and cannot represent a snapshot that was
- * never captured. props-research.v1 is the analytical closing and first-seen
+ * never captured. props-research.v2 is the analytical closing and first-seen
  * contract. Its clock is a non-null label, and each line carries a source
  * observation id. Production decision_clock is nullable, and a copied research
  * row has no observation id.
  *
  * This schema stores the Postgres text of every authoritative column, including
  * nulls. It does not add a clock label or an observation hash that the row did
- * not contain. props-research.v1 stays the analytical schema. Provenance fields
+ * not contain. New research writes props-research.v2; readers still accept v1. Provenance fields
  * on that schema do not describe a different document.
  */
 
