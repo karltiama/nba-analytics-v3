@@ -201,7 +201,6 @@ export async function getAnalyticsPlayerGames(
       AND g.status = 'Final'
       AND g.home_score IS NOT NULL
       AND g.away_score IS NOT NULL
-      AND ${playedCountingPredicate('l')}
       AND (g.start_time IS NULL OR g.start_time <= now())
   `;
   const params: (string | number | null)[] = [playerId];
@@ -403,7 +402,8 @@ export async function getPlayerRecentForm(
 
 /** Last 5, 10, and 20 played finals for the current season, newest start time first. */
 export async function getAnalyticsRecentForm(playerId: string, season?: string | null): Promise<RecentWindows> {
-  const { games } = await getAnalyticsPlayerGames(playerId, season ?? null, 20);
+  // Fetch past the display window so DNP rows in the log feed cannot starve L20.
+  const { games } = await getAnalyticsPlayerGames(playerId, season ?? null, 40);
   return recentWindows(
     games.map((game) => ({
       gameId: game.game_id,
