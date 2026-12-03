@@ -4,10 +4,8 @@ import {
   getTeamPaceRankings,
   getTeamDefensiveRankings,
   getDashboardSummary,
-  getTrendingPlayersFromAnalytics,
-  getTrendingStripThrough,
 } from '@/lib/betting/queries';
-import { trendingStripFreshness } from '@/lib/betting/trending-strip-freshness';
+import { loadCachedInsightsRecentForm } from '@/lib/betting/trending-strip-server';
 
 /**
  * GET /api/betting/insights
@@ -15,6 +13,9 @@ import { trendingStripFreshness } from '@/lib/betting/trending-strip-freshness';
  * Fetches insight cards + widgets for the betting dashboard
  * Pace/defense/dashboard from analytics; trending players from analytics L5 vs season
  * Auth required (private betting API).
+ *
+ * Recent-form widget uses a shared server cache with the strip's through-date /
+ * participation contract, but keeps abs-% ranking (not the strip top-15).
  */
 export async function GET(request: NextRequest) {
   const gate = await requireBettingAuth(request);
@@ -22,16 +23,14 @@ export async function GET(request: NextRequest) {
 
   try {
     // Fetch all necessary data in parallel
-    const [paceRankings, defenseRankings, summary, allTrendingPlayers, through] = await Promise.all([
+    const [paceRankings, defenseRankings, summary, recentForm] = await Promise.all([
       getTeamPaceRankings(),
       getTeamDefensiveRankings(),
       getDashboardSummary(),
-      getTrendingPlayersFromAnalytics(5),
-      getTrendingStripThrough(),
+      loadCachedInsightsRecentForm({ limit: 5 }),
     ]);
-    // Same rule as the Recent form strip: L5 from games older than the cutoff is not recent form.
-    const recentFormStale = trendingStripFreshness(through, new Date()).stale;
-    const trendingPlayers = recentFormStale ? [] : allTrendingPlayers;
+    const recentFormStale = recentForm.stale;
+    const trendingPlayers = recentForm.players;
 
     const insights = [];
 

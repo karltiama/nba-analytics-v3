@@ -7,6 +7,7 @@ import { DropdownMenu } from 'radix-ui';
 import { User, Zap, LogIn, LogOut, ChevronDown, Settings, Menu, CircleHelp } from 'lucide-react';
 import { signOutToLogin } from '@/lib/auth/logout';
 import { PROFILE_UPDATED_EVENT } from '@/lib/auth/profile-events';
+import { clearBrowserQueryClient } from '@/lib/query/client';
 import { createSupabaseBrowserClient } from '@/lib/supabase/client';
 import { cn } from '@/lib/utils';
 import { PRIMARY_NAV } from '@/components/betting/primary-nav';
@@ -166,6 +167,7 @@ export function Header({ teamName, teamAbbr }: HeaderProps) {
     userIdRef.current = null;
     setSessionState('guest');
     setProfile(null);
+    clearBrowserQueryClient();
     const next = await signOutToLogin(() => supabase.auth.signOut());
     window.location.assign(next);
   }, [supabase]);

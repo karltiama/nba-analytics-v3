@@ -2,12 +2,16 @@ import { query } from '@/lib/db';
 import { getAnalyticsSeason } from '@/lib/season';
 import { filterAuthoritativeInjuries } from '@/lib/injuries/freshness';
 import { seriesFromOddsHistoryRows } from '@/lib/betting/line-movement-series';
+import { playedCountingPredicate } from '@/lib/players/recent-windows';
 import type {
   PlayerPropLineComparisonRow,
   PlayerPropLineShoppingResponse,
   PlayerPropLineBookEntry,
   PlayerPropLineBestEntry,
 } from '@/lib/betting/types';
+
+/** Bumps shared server-cache keys when strip SQL semantics change. */
+export const TRENDING_STRIP_CALC_VERSION = 'strip-v2-played';
 
 /**
  * Betting Dashboard Query Functions
@@ -250,6 +254,7 @@ export interface TrendingPlayer {
  * Returns analytics player_id so dashboard links work with the player page.
  */
 export async function getTrendingPlayersFromAnalytics(limit: number = 10): Promise<TrendingPlayer[]> {
+  const played = playedCountingPredicate('pgl');
   const result = await query(
     `
     WITH player_team AS (
@@ -275,7 +280,7 @@ export async function getTrendingPlayersFromAnalytics(limit: number = 10): Promi
         JOIN analytics.games g ON pgl.game_id = g.game_id
         WHERE g.status = 'Final'
           AND pgl.season = $1
-          AND pgl.points IS NOT NULL
+          AND ${played}
           AND g.start_time <= now()
       ) pgl
       WHERE rn <= 5
@@ -316,6 +321,7 @@ export async function getTrendingPlayersFromAnalytics(limit: number = 10): Promi
   const playerIds = result.map((r: any) => r.player_id);
   if (playerIds.length === 0) return [];
 
+  const recentPlayed = playedCountingPredicate('pgl');
   const recentGamesResult = await query(
     `
     SELECT 
@@ -331,12 +337,13 @@ export async function getTrendingPlayersFromAnalytics(limit: number = 10): Promi
         pgl.rebounds,
         pgl.assists,
         pgl.game_date,
-        ROW_NUMBER() OVER (PARTITION BY pgl.player_id ORDER BY pgl.game_date DESC NULLS LAST) as rn
+        ROW_NUMBER() OVER (PARTITION BY pgl.player_id ORDER BY g.start_time DESC NULLS LAST, pgl.game_date DESC NULLS LAST, pgl.game_id DESC) as rn
       FROM analytics.player_game_logs pgl
       JOIN analytics.games g ON pgl.game_id = g.game_id
       WHERE pgl.player_id = ANY($1)
         AND g.status = 'Final'
-        AND pgl.points IS NOT NULL
+        AND ${recentPlayed}
+        AND g.start_time <= now()
     ) recent
     WHERE rn <= 5
     ORDER BY player_id, game_date ASC
@@ -439,6 +446,51 @@ export async function getTrendingPlayersStrip(
     pra:  { l5: 'pl5.l5_pra',  season: 'season_src.s_pra'  },
   };
   const col = statCol[stat] ?? statCol.pts;
+  const played = playedCountingPredicate('pgl');
+  // Season 3PM has no column on player_season_averages — only scan logs for the 3pm tab.
+  const needSeason3pm = stat === '3pm';
+  const season3pmCte = needSeason3pm
+    ? `
+    season_3pm AS (
+      SELECT
+        pgl.player_id,
+        AVG(pgl.three_pointers_made)::numeric AS s_3pm
+      FROM analytics.player_game_logs pgl
+      JOIN analytics.games g ON pgl.game_id = g.game_id
+      WHERE g.status = 'Final' AND pgl.season = $1
+        AND ${played}
+        AND g.start_time <= now()
+      GROUP BY pgl.player_id
+    ),`
+    : '';
+  const seasonSrcCte = needSeason3pm
+    ? `
+    season_src AS (
+      SELECT
+        psa.player_id,
+        psa.pts_avg  AS s_pts,
+        psa.reb_avg  AS s_reb,
+        psa.ast_avg  AS s_ast,
+        psa.pra_avg  AS s_pra,
+        COALESCE(s3.s_3pm, 0) AS s_3pm,
+        psa.games_played
+      FROM analytics.player_season_averages psa
+      LEFT JOIN season_3pm s3 ON s3.player_id = psa.player_id
+      WHERE psa.season = $1
+    ),`
+    : `
+    season_src AS (
+      SELECT
+        psa.player_id,
+        psa.pts_avg  AS s_pts,
+        psa.reb_avg  AS s_reb,
+        psa.ast_avg  AS s_ast,
+        psa.pra_avg  AS s_pra,
+        0::numeric AS s_3pm,
+        psa.games_played
+      FROM analytics.player_season_averages psa
+      WHERE psa.season = $1
+    ),`;
 
   const result = await query(
     `
@@ -449,7 +501,7 @@ export async function getTrendingPlayersStrip(
       ORDER BY player_id, game_date DESC NULLS LAST
     ),
 
-    -- L5 averages for all stats
+    -- L5 over newest five *played* Final logs (DNP excluded before ranking)
     player_l5 AS (
       SELECT
         sub.player_id,
@@ -466,86 +518,79 @@ export async function getTrendingPlayersStrip(
           ROW_NUMBER() OVER (PARTITION BY pgl.player_id ORDER BY g.start_time DESC NULLS LAST, pgl.game_date DESC NULLS LAST, pgl.game_id DESC) AS rn
         FROM analytics.player_game_logs pgl
         JOIN analytics.games g ON pgl.game_id = g.game_id
-        WHERE g.status = 'Final' AND pgl.season = $1 AND pgl.points IS NOT NULL
+        WHERE g.status = 'Final' AND pgl.season = $1
+          AND ${played}
           AND g.start_time <= now()
       ) sub
       WHERE sub.rn <= 5
       GROUP BY sub.player_id
     ),
+    ${season3pmCte}
+    ${seasonSrcCte}
 
-    -- Season averages: use player_season_averages for pts/reb/ast/pra,
-    -- compute 3pm season avg from game logs (no column in season averages table)
-    season_3pm AS (
+    -- Rank first; resolve next opponent only for the limited set
+    ranked AS (
       SELECT
-        pgl.player_id,
-        AVG(pgl.three_pointers_made)::numeric AS s_3pm
-      FROM analytics.player_game_logs pgl
-      JOIN analytics.games g ON pgl.game_id = g.game_id
-      WHERE g.status = 'Final' AND pgl.season = $1 AND pgl.points IS NOT NULL
-      GROUP BY pgl.player_id
+        p.player_id,
+        p.full_name,
+        pt.team_id,
+        t.abbreviation AS team_abbr,
+        nba.provider_player_id AS nba_player_id,
+        ${col.l5}      AS l5_avg,
+        ${col.season}  AS season_avg,
+        (pl5.l5_pts  - season_src.s_pts)  AS trend_pts,
+        (pl5.l5_reb  - season_src.s_reb)  AS trend_reb,
+        (pl5.l5_ast  - season_src.s_ast)  AS trend_ast,
+        (pl5.l5_3pm  - season_src.s_3pm)  AS trend_3pm,
+        (pl5.l5_pra  - season_src.s_pra)  AS trend_pra
+      FROM season_src
+      JOIN analytics.players p  ON p.player_id  = season_src.player_id
+      JOIN player_team pt        ON pt.player_id = season_src.player_id
+      JOIN analytics.teams t     ON t.team_id    = pt.team_id
+      JOIN player_l5 pl5         ON pl5.player_id = season_src.player_id
+      LEFT JOIN analytics.player_provider_ids nba
+        ON nba.player_entity_id = p.player_entity_id AND nba.provider = 'nba'
+      WHERE season_src.games_played >= 5
+        AND season_src.s_pts >= 10
+        AND (${col.l5} - ${col.season}) > 0
+        AND ($3::date IS NULL OR pl5.last_game_date >= $3::date)
+      ORDER BY ABS(${col.l5} - ${col.season}) DESC, p.player_id ASC
+      LIMIT $2
     ),
 
-    season_src AS (
-      SELECT
-        psa.player_id,
-        psa.pts_avg  AS s_pts,
-        psa.reb_avg  AS s_reb,
-        psa.ast_avg  AS s_ast,
-        psa.pra_avg  AS s_pra,
-        COALESCE(s3.s_3pm, 0) AS s_3pm,
-        psa.games_played
-      FROM analytics.player_season_averages psa
-      LEFT JOIN season_3pm s3 ON s3.player_id = psa.player_id
-      WHERE psa.season = $1
-    ),
-
-    -- Next opponent from schedule (today or nearest future game)
     next_game AS (
-      SELECT DISTINCT ON (pt.player_id)
-        pt.player_id,
+      SELECT DISTINCT ON (r.player_id)
+        r.player_id,
         CASE
-          WHEN g.home_team_id = pt.team_id THEN at_t.abbreviation
+          WHEN g.home_team_id = r.team_id THEN at_t.abbreviation
           ELSE ht_t.abbreviation
         END AS opp_abbr
-      FROM player_team pt
+      FROM ranked r
       JOIN analytics.games g
-        ON (g.home_team_id = pt.team_id OR g.away_team_id = pt.team_id)
+        ON (g.home_team_id = r.team_id OR g.away_team_id = r.team_id)
       JOIN analytics.teams ht_t ON g.home_team_id = ht_t.team_id
       JOIN analytics.teams at_t ON g.away_team_id = at_t.team_id
       WHERE g.status IS DISTINCT FROM 'Final'
         AND g.start_time > now()
-      ORDER BY pt.player_id, g.start_time ASC
+      ORDER BY r.player_id, g.start_time ASC
     )
 
     SELECT
-      p.player_id,
-      p.full_name,
-      t.abbreviation AS team_abbr,
-      ng.opp_abbr    AS next_opponent_abbr,
-      nba.provider_player_id AS nba_player_id,
-      -- Selected stat L5 & season
-      ${col.l5}      AS l5_avg,
-      ${col.season}  AS season_avg,
-      -- All trend scores
-      (pl5.l5_pts  - season_src.s_pts)  AS trend_pts,
-      (pl5.l5_reb  - season_src.s_reb)  AS trend_reb,
-      (pl5.l5_ast  - season_src.s_ast)  AS trend_ast,
-      (pl5.l5_3pm  - season_src.s_3pm)  AS trend_3pm,
-      (pl5.l5_pra  - season_src.s_pra)  AS trend_pra
-    FROM season_src
-    JOIN analytics.players p  ON p.player_id  = season_src.player_id
-    JOIN player_team pt        ON pt.player_id = season_src.player_id
-    JOIN analytics.teams t     ON t.team_id    = pt.team_id
-    JOIN player_l5 pl5         ON pl5.player_id = season_src.player_id
-    LEFT JOIN next_game ng     ON ng.player_id  = season_src.player_id
-    LEFT JOIN analytics.player_provider_ids nba
-      ON nba.player_entity_id = p.player_entity_id AND nba.provider = 'nba'
-    WHERE season_src.games_played >= 5
-      AND season_src.s_pts >= 10
-      AND (${col.l5} - ${col.season}) > 0
-      AND ($3::date IS NULL OR pl5.last_game_date >= $3::date)
-    ORDER BY ABS(${col.l5} - ${col.season}) DESC
-    LIMIT $2
+      r.player_id,
+      r.full_name,
+      r.team_abbr,
+      ng.opp_abbr AS next_opponent_abbr,
+      r.nba_player_id,
+      r.l5_avg,
+      r.season_avg,
+      r.trend_pts,
+      r.trend_reb,
+      r.trend_ast,
+      r.trend_3pm,
+      r.trend_pra
+    FROM ranked r
+    LEFT JOIN next_game ng ON ng.player_id = r.player_id
+    ORDER BY ABS(r.l5_avg - r.season_avg) DESC, r.player_id ASC
     `,
     [getAnalyticsSeason(), limit, minLastGameDate],
   );
@@ -566,7 +611,7 @@ export async function getTrendingPlayersStrip(
       pts: parseFloat(row.trend_pts) || 0,
       reb: parseFloat(row.trend_reb) || 0,
       ast: parseFloat(row.trend_ast) || 0,
-      threePM: parseFloat(row.trend_3pm) || 0,
+      threePM: needSeason3pm ? parseFloat(row.trend_3pm) || 0 : 0,
       pra: parseFloat(row.trend_pra) || 0,
     },
   }));

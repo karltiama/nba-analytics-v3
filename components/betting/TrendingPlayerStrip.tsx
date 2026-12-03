@@ -5,26 +5,15 @@ import Link from 'next/link';
 import { TrendingUp, Flame, ChevronLeft, ChevronRight } from 'lucide-react';
 import { Skeleton } from '@/components/ui/skeleton';
 import { TeamLogo } from '@/components/nba/TeamLogo';
+import {
+  isTrendingStripUnauthorized,
+  useTrendingStrip,
+  type TrendingStripPlayerDto,
+} from '@/lib/betting/use-trending-strip';
 
 type TrendingStat = 'pts' | 'reb' | 'ast' | '3pm' | 'pra';
 
-interface StripPlayer {
-  player_id: string;
-  full_name: string;
-  team_abbr: string;
-  next_opponent_abbr: string | null;
-  nba_player_id?: string | null;
-  l5_avg: number;
-  season_avg: number;
-  trend_score: number;
-  trends: {
-    pts: number;
-    reb: number;
-    ast: number;
-    threePM: number;
-    pra: number;
-  };
-}
+type StripPlayer = TrendingStripPlayerDto;
 
 const STAT_TABS: { key: TrendingStat; label: string }[] = [
   { key: 'pts', label: 'PTS' },
@@ -71,6 +60,7 @@ function playerInitials(name: string) {
 
 function PlayerHeadshot({ nbaId, name }: { nbaId: string | null; name: string }) {
   const [failed, setFailed] = useState(false);
+  // Fixed shell dimensions reserve space before/after image load (CLS).
   const shell = 'relative w-[72px] h-[88px] rounded-2xl overflow-hidden bg-[#E8F0F1] shrink-0';
   if (!nbaId || failed) {
     return (
@@ -85,6 +75,8 @@ function PlayerHeadshot({ nbaId, name }: { nbaId: string | null; name: string })
       <img
         src={nbaHeadshotUrl(nbaId)}
         alt=""
+        width={72}
+        height={88}
         className="absolute inset-0 h-full w-full object-cover object-[center_22%]"
         onError={() => setFailed(true)}
       />
@@ -220,44 +212,20 @@ function StripSkeleton() {
 
 export function TrendingPlayerStrip() {
   const [stat, setStat] = useState<TrendingStat>('pts');
-  const [players, setPlayers] = useState<StripPlayer[]>([]);
-  const [through, setThrough] = useState<string | null>(null);
-  const [stale, setStale] = useState(false);
-  const [loading, setLoading] = useState(true);
+  const query = useTrendingStrip(stat, 15);
   const scrollRef = useRef<HTMLDivElement>(null);
   const [canScrollLeft, setCanScrollLeft] = useState(false);
   const [canScrollRight, setCanScrollRight] = useState(false);
 
-  const fetchData = useCallback(async (s: TrendingStat) => {
-    setLoading(true);
-    try {
-      const res = await fetch(`/api/betting/players/trending-strip?stat=${s}&limit=15`, {
-        credentials: 'include',
-        cache: 'no-store',
-      });
-      // 401 is expected when the session is missing; parent page shows UnauthorizedPanel.
-      if (!res.ok) {
-        setPlayers([]);
-        setThrough(null);
-        setStale(false);
-        return;
-      }
-      const data = await res.json();
-      setPlayers(data.players ?? []);
-      setThrough(typeof data.through === 'string' ? data.through : null);
-      setStale(data.stale === true);
-    } catch {
-      setPlayers([]);
-      setThrough(null);
-      setStale(false);
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    fetchData(stat);
-  }, [stat, fetchData]);
+  // Only show this query's data when the response matches the selected tab.
+  const dataMatchesStat = query.data?.stat === stat;
+  const players = dataMatchesStat ? (query.data?.players ?? []) : [];
+  const through = dataMatchesStat ? (query.data?.through ?? null) : null;
+  const stale = dataMatchesStat ? query.data?.stale === true : false;
+  const unauthorized = isTrendingStripUnauthorized(query.error);
+  const showSkeleton = query.isPending || (!dataMatchesStat && query.isFetching);
+  const showRefreshing = Boolean(dataMatchesStat && query.isFetching && !query.isPending);
+  const refreshFailed = Boolean(dataMatchesStat && query.isError && query.data && !unauthorized);
 
   const updateScrollButtons = useCallback(() => {
     const el = scrollRef.current;
@@ -289,20 +257,30 @@ export function TrendingPlayerStrip() {
   };
 
   return (
-    <section className="min-w-0">
+    <section className="min-w-0" data-trending-strip>
       {/* Header row */}
       <div className="flex items-center justify-between mb-3">
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 flex-wrap">
           <Flame className="w-4 h-4 text-amber-600" />
           <h2 className="type-section-heading text-[#063f46]">Recent form</h2>
           <span className="type-badge rounded-full bg-amber-50 px-2 py-0.5 leading-none text-amber-700">
             L5 vs SZN
           </span>
-          {!loading && !stale && throughLabel && (
+          {!showSkeleton && !stale && throughLabel && (
             <span className="type-metadata" data-trending-through={through ?? undefined}>
               Through {throughLabel}
             </span>
           )}
+          {showRefreshing ? (
+            <span className="type-metadata" data-trending-refresh="pending" aria-live="polite">
+              Updating…
+            </span>
+          ) : null}
+          {refreshFailed ? (
+            <span className="type-metadata text-amber-700" data-trending-refresh="failed" role="status">
+              Refresh failed · showing last result
+            </span>
+          ) : null}
         </div>
 
         {/* Scroll arrows (visible on hover of the section) */}
@@ -331,7 +309,7 @@ export function TrendingPlayerStrip() {
       </div>
 
       {/* Stat filter tabs (hidden while stale: every stat would show the same message) */}
-      <div className={`mb-3 flex items-center gap-1 overflow-x-auto ${!loading && stale ? 'hidden' : ''}`}>
+      <div className={`mb-3 flex items-center gap-1 overflow-x-auto ${!showSkeleton && stale ? 'hidden' : ''}`}>
         {STAT_TABS.map((t) => (
           <button
             key={t.key}
@@ -349,8 +327,12 @@ export function TrendingPlayerStrip() {
       </div>
 
       {/* Cards strip */}
-      {loading ? (
+      {showSkeleton ? (
         <StripSkeleton />
+      ) : unauthorized ? (
+        <div className="bg-white border border-[#DCE9EA] rounded-2xl shadow-sm p-6 text-center">
+          <p className="type-body text-cc-secondary">Sign in to view recent form.</p>
+        </div>
       ) : stale ? (
         <div
           className="bg-white border border-[#DCE9EA] rounded-2xl shadow-sm p-6 text-center"
@@ -360,6 +342,17 @@ export function TrendingPlayerStrip() {
           <p className="type-metadata mt-1">
             {throughLabel ? `Latest stored games are from ${throughLabel}.` : 'No games are stored for this season yet.'}
           </p>
+        </div>
+      ) : query.isError && !query.data ? (
+        <div className="bg-white border border-[#DCE9EA] rounded-2xl shadow-sm p-6 text-center">
+          <p className="type-body text-[#063f46]">Recent form could not load.</p>
+          <button
+            type="button"
+            className="type-interactive mt-3 inline-flex min-h-[44px] items-center justify-center rounded-xl border border-[#075B5C] px-4 text-[#075B5C]"
+            onClick={() => void query.refetch()}
+          >
+            Try again
+          </button>
         </div>
       ) : players.length === 0 ? (
         <div className="bg-white border border-[#DCE9EA] rounded-2xl shadow-sm p-6 text-center">

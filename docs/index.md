@@ -12,6 +12,7 @@ Agent entrypoint: [../AGENTS.md](../AGENTS.md). Map of code and schemas: [archit
 - [Testing](./testing.md)
 - [Local dev server](./dev-server.md) — reuse port 3000 for this worktree
 - [Coding standards](./coding-standards.md)
+- [Client server-state (TanStack Query)](./client-server-state.md) — QueryClient, keys, freshness, auth isolation
 - [Deployment checklist](./deployment-checklist.md)
 - [Production security](./production-security.md) — auth, cron, prune, freeze flags
 - [Infra / Terraform apply](../infra/README.md) — authoritative for apply and schedules
