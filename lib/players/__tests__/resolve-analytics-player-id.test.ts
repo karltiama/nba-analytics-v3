@@ -50,6 +50,16 @@ describe('resolveAnalyticsPlayerId', () => {
     await expect(resolveAnalyticsPlayerId('   ')).resolves.toBeNull();
   });
 
+  it('returns null when provider_id_map is permission-denied (restricted role)', async () => {
+    queryOne.mockResolvedValueOnce(null);
+    query
+      .mockResolvedValueOnce([])
+      .mockRejectedValueOnce(
+        Object.assign(new Error('permission denied for table provider_id_map'), { code: '42501' })
+      );
+    await expect(resolveAnalyticsPlayerId('999999999')).resolves.toBeNull();
+  });
+
   it('does not query public.players', async () => {
     queryOne.mockResolvedValueOnce(null);
     query.mockResolvedValueOnce([]).mockResolvedValueOnce([]);
