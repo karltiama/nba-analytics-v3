@@ -78,7 +78,7 @@ variable "player_props_execution_enabled" {
 }
 
 variable "boxscore_execution_enabled" {
-  description = "Selects boxscore Lambda mode when live_ingestion_enabled is true. The boxscore schedule stays DISABLED because boxscore is not on the essential allowlist. This flag cannot enable it while the lock is true."
+  description = "Retired. No resource reads this. The Basketball Reference scraper cannot be enabled."
   type        = bool
   default     = false
 }
@@ -352,42 +352,41 @@ variable "player_prop_s3_archive_enabled" {
   default     = false
 }
 
-# -----------------------------------------------------------------------------
-# Lambda: boxscore-scraper (Basketball-Reference HTML; not BallDontLie)
-# -----------------------------------------------------------------------------
+# Retired Basketball Reference scraper settings. Declared so existing tfvars
+# still load. No resource reads them, so apply cannot recreate the scraper.
 variable "boxscore_lambda_function_name" {
-  description = "Name of the boxscore scraper Lambda function."
+  description = "Retired. No resource reads this."
   type        = string
   default     = "boxscore-scraper"
 }
 
 variable "boxscore_lambda_timeout" {
-  description = "Boxscore Lambda timeout in seconds. Default 900 allows ~50 games with 4s scrape delay."
+  description = "Retired. No resource reads this."
   type        = number
   default     = 900
 }
 
 variable "boxscore_lambda_memory_size" {
-  description = "Boxscore Lambda memory size in MB."
+  description = "Retired. No resource reads this."
   type        = number
   default     = 1024
 }
 
 variable "boxscore_lambda_env" {
-  description = "Environment variables for the boxscore Lambda (SUPABASE_DB_URL). Optional: BBREF_SCRAPE_DELAY_MS, MAX_GAMES_PER_RUN. Do not commit real values."
+  description = "Retired. No resource reads this. Do not commit real values."
   type        = map(string)
   default     = {}
   sensitive   = true
 }
 
 variable "boxscore_enable_schedule" {
-  description = "Set to true to create an EventBridge rule for the boxscore Lambda (03:00 ET / 08:00 UTC)."
+  description = "Retired. Setting this true does not create an EventBridge rule."
   type        = bool
   default     = false
 }
 
 variable "boxscore_schedule_cron" {
-  description = "Cron expression for boxscore Lambda (UTC). Default cron(0 8 * * ? *) = 03:00 ET."
+  description = "Retired. No resource reads this."
   type        = string
   default     = "cron(0 8 * * ? *)"
 }

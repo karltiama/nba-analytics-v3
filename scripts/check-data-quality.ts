@@ -574,8 +574,7 @@ async function main() {
     if (fix) {
       console.log('\n[AUTO-FIX] Auto-fix functionality not yet implemented');
       console.log('   Use specific fix scripts:');
-      console.log('   - tsx scripts/backfill-boxscores-bbref.ts (for missing box scores)');
-      console.log('   - tsx scripts/update-scores-from-boxscores.ts (for missing scores)');
+      console.log('   - Basketball Reference backfill scripts are retired');
       console.log('   - tsx scripts/fix-game-statuses.ts (for incorrect statuses)');
     }
     

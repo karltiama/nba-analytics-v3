@@ -44,10 +44,6 @@ export const INGESTION_LAMBDA_BUNDLES = {
       'dist/worker.js': 'worker.ts',
     },
   },
-  'boxscore-scraper': {
-    dir: 'lambda/boxscore-scraper',
-    entries: { 'dist/index.js': 'index.ts' },
-  },
   'shadow-projection': {
     dir: 'lambda/shadow-projection',
     entries: { 'dist/index.js': 'index.ts' },

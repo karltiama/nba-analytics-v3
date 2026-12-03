@@ -12,7 +12,6 @@ const SCHEDULE_RESOURCES: Array<{ marker: string; state: string }> = [
   { marker: 'aws_cloudwatch_event_rule" "nightly_bdl_schedule', state: 'local.nightly_schedule_state' },
   { marker: 'aws_cloudwatch_event_rule" "odds_schedule', state: 'local.odds_schedule_state' },
   { marker: 'aws_cloudwatch_event_rule" "injuries_schedule', state: 'local.injuries_schedule_state' },
-  { marker: 'aws_cloudwatch_event_rule" "boxscore_schedule', state: 'local.boxscore_schedule_state' },
   { marker: 'aws_scheduler_schedule" "player_props_crons', state: 'local.player_props_schedule_state' },
   { marker: 'aws_scheduler_schedule" "player_props_near_tip', state: 'local.player_props_schedule_state' },
   { marker: 'aws_scheduler_schedule" "player_props_closing', state: 'local.player_props_schedule_state' },
@@ -64,9 +63,9 @@ describe('ingestion schedule fail-closed (frozen configuration)', () => {
     expect(src).toMatch(
       /player_props\s*=\s*var\.live_ingestion_enabled\s*&&\s*var\.player_props_execution_enabled/
     );
-    expect(src).toMatch(
-      /boxscore\s*=\s*var\.live_ingestion_enabled\s*&&\s*var\.boxscore_execution_enabled/
-    );
+    expect(src).not.toMatch(/resource "aws_lambda_function" "boxscore_scraper"/);
+    expect(src).not.toMatch(/resource "aws_cloudwatch_event_rule" "boxscore_schedule"/);
+    expect(src).not.toMatch(/boxscore_schedule_state/);
     expect(src).toMatch(
       /game_status_sync\s*=\s*var\.live_ingestion_enabled\s*&&\s*var\.game_status_sync_execution_enabled/
     );
