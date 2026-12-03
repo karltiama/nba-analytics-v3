@@ -42,7 +42,7 @@ export function PlayerSeasonStats({ seasonStats, seasonLabel }: PlayerSeasonStat
           Season Stats
         </h2>
         <p className="text-zinc-600 dark:text-zinc-400">
-          No BBRef statistics for {seasonLabel} yet.
+          No current-season statistics for {seasonLabel} yet.
         </p>
       </div>
     );

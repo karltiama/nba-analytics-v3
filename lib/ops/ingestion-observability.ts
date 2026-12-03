@@ -127,7 +127,7 @@ export const INGESTION_FAMILY_CATALOG: IngestionFamilyCatalogEntry[] = [
     defaultConfig: 'FROZEN',
     goatRequired: false,
     deployedLambda: true,
-    freshnessSource: 'bbref_player_game_stats latest game_date / updated_at',
+    freshnessSource: 'retired scraper; application does not read its tables',
     pullRunTable: null,
   },
   {

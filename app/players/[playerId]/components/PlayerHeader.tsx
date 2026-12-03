@@ -19,7 +19,7 @@ interface PlayerHeaderProps {
 export function PlayerHeader({
   player,
   seasonLabel,
-  sourceLabel = 'BBRef',
+  sourceLabel = 'Current season logs',
 }: PlayerHeaderProps) {
   return (
     <div>

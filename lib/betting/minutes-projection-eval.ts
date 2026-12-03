@@ -149,7 +149,7 @@ export function hasBoxActivity(log: EvalGameLog): boolean {
  *
  * Inspected 2023–2025 Final logs (n=138,296):
  * - no DNP/inactive/DND column on analytics.player_game_logs
- * - public.bbref_player_game_stats.dnp_reason is unused (all null)
+ * - the retired box-score table had no usable did-not-play reason
  * - minutes is integer-like text; no MM:SS; no nulls
  * - "00" (53,094) is the DNP/inactive roster row (~zero box)
  * - "0" (210) is a recorded 0-minute appearance, sometimes with stats

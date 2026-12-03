@@ -12,8 +12,7 @@ import type {
 /**
  * Betting Dashboard Query Functions
  * 
- * Schedule/games sourced from analytics.games (BDL).
- * Team stats sourced from bbref_team_game_stats.
+ * Schedule, games, and team context sourced from analytics.
  * Odds sourced from analytics.game_odds_current.
  */
 
@@ -244,154 +243,9 @@ export interface TrendingPlayer {
   trend_direction: 'up' | 'down';
 }
 
-/**
- * Get trending players (players performing above/below their average)
- */
-export async function getTrendingPlayers(limit: number = 10): Promise<TrendingPlayer[]> {
-  // Get season stats and L5 stats for all active players
-  const result = await query(`
-    WITH player_season AS (
-      SELECT 
-        bpgs.player_id,
-        p.full_name,
-        bpgs.team_id,
-        t.abbreviation as team_abbr,
-        p.position,
-        COUNT(DISTINCT bpgs.game_id) as games_played,
-        AVG(bpgs.points) as season_avg_points,
-        AVG(bpgs.rebounds) as season_avg_rebounds,
-        AVG(bpgs.assists) as season_avg_assists
-      FROM bbref_player_game_stats bpgs
-      JOIN players p ON bpgs.player_id = p.player_id
-      JOIN teams t ON bpgs.team_id = t.team_id
-      JOIN bbref_games bg ON bpgs.game_id = bg.bbref_game_id
-      WHERE bg.status = 'Final'
-        AND bpgs.dnp_reason IS NULL
-        AND bpgs.minutes > 10
-      GROUP BY bpgs.player_id, p.full_name, bpgs.team_id, t.abbreviation, p.position
-      HAVING COUNT(DISTINCT bpgs.game_id) >= 5
-    ),
-    player_l5 AS (
-      SELECT 
-        player_id,
-        AVG(points) as l5_avg_points,
-        AVG(rebounds) as l5_avg_rebounds,
-        AVG(assists) as l5_avg_assists
-      FROM (
-        SELECT 
-          bpgs.player_id,
-          bpgs.points,
-          bpgs.rebounds,
-          bpgs.assists,
-          ROW_NUMBER() OVER (PARTITION BY bpgs.player_id ORDER BY bg.game_date DESC) as rn
-        FROM bbref_player_game_stats bpgs
-        JOIN bbref_games bg ON bpgs.game_id = bg.bbref_game_id
-        WHERE bg.status = 'Final'
-          AND bpgs.dnp_reason IS NULL
-          AND bpgs.minutes > 10
-      ) recent
-      WHERE rn <= 5
-      GROUP BY player_id
-    )
-    SELECT 
-      ps.player_id,
-      ps.full_name,
-      ps.team_id,
-      ps.team_abbr,
-      ps.position,
-      ps.games_played,
-      ps.season_avg_points,
-      ps.season_avg_rebounds,
-      ps.season_avg_assists,
-      pl5.l5_avg_points,
-      pl5.l5_avg_rebounds,
-      pl5.l5_avg_assists,
-      -- Calculate trend percentage
-      CASE 
-        WHEN ps.season_avg_points > 0 THEN 
-          ((pl5.l5_avg_points - ps.season_avg_points) / ps.season_avg_points) * 100
-        ELSE 0
-      END as points_trend_pct
-    FROM player_season ps
-    JOIN player_l5 pl5 ON ps.player_id = pl5.player_id
-    WHERE ps.season_avg_points >= 10
-    ORDER BY ABS(((pl5.l5_avg_points - ps.season_avg_points) / NULLIF(ps.season_avg_points, 0)) * 100) DESC
-    LIMIT $1
-  `, [limit]);
-
-  // Get recent game scores for each player
-  const playerIds = result.map((r: any) => r.player_id);
-  
-  if (playerIds.length === 0) {
-    return [];
-  }
-
-  const recentGamesResult = await query(`
-    SELECT 
-      player_id,
-      points,
-      rebounds,
-      assists,
-      game_date
-    FROM (
-      SELECT 
-        bpgs.player_id,
-        bpgs.points,
-        bpgs.rebounds,
-        bpgs.assists,
-        bg.game_date,
-        ROW_NUMBER() OVER (PARTITION BY bpgs.player_id ORDER BY bg.game_date DESC) as rn
-      FROM bbref_player_game_stats bpgs
-      JOIN bbref_games bg ON bpgs.game_id = bg.bbref_game_id
-      WHERE bpgs.player_id = ANY($1)
-        AND bg.status = 'Final'
-        AND bpgs.dnp_reason IS NULL
-    ) recent
-    WHERE rn <= 5
-    ORDER BY player_id, game_date ASC
-  `, [playerIds]);
-
-  // Group recent games by player
-  const recentGamesMap: Record<string, { points: number[], rebounds: number[], assists: number[] }> = {};
-  recentGamesResult.forEach((row: any) => {
-    if (!recentGamesMap[row.player_id]) {
-      recentGamesMap[row.player_id] = { points: [], rebounds: [], assists: [] };
-    }
-    recentGamesMap[row.player_id].points.push(row.points);
-    recentGamesMap[row.player_id].rebounds.push(row.rebounds);
-    recentGamesMap[row.player_id].assists.push(row.assists);
-  });
-
-  // Combine data
-  return result.map((row: any) => {
-    const recentGames = recentGamesMap[row.player_id] || { points: [], rebounds: [], assists: [] };
-    const trendPct = parseFloat(row.points_trend_pct) || 0;
-    
-    return {
-      player_id: row.player_id,
-      full_name: row.full_name,
-      team_id: row.team_id,
-      team_abbr: row.team_abbr,
-      position: row.position || 'N/A',
-      games_played: parseInt(row.games_played),
-      season_avg_points: parseFloat(row.season_avg_points) || 0,
-      season_avg_rebounds: parseFloat(row.season_avg_rebounds) || 0,
-      season_avg_assists: parseFloat(row.season_avg_assists) || 0,
-      l5_avg_points: parseFloat(row.l5_avg_points) || 0,
-      l5_avg_rebounds: parseFloat(row.l5_avg_rebounds) || 0,
-      l5_avg_assists: parseFloat(row.l5_avg_assists) || 0,
-      recent_points: recentGames.points,
-      recent_rebounds: recentGames.rebounds,
-      recent_assists: recentGames.assists,
-      points_trend_pct: trendPct,
-      trend_direction: trendPct >= 0 ? 'up' : 'down',
-    };
-  });
-}
-
 /** Prefer getAnalyticsSeason() at call time — do not snapshot at module load. */
 /**
- * Get trending players from analytics schema (same shape as getTrendingPlayers).
+ * Get trending players from analytics logs and season averages.
  * Uses analytics.player_season_averages, analytics.player_game_logs, analytics.players, analytics.teams.
  * Returns analytics player_id so dashboard links work with the player page.
  */
@@ -650,16 +504,17 @@ export async function getTrendingPlayersStrip(
       SELECT DISTINCT ON (pt.player_id)
         pt.player_id,
         CASE
-          WHEN bs.home_team_id = pt.team_id THEN at_t.abbreviation
+          WHEN g.home_team_id = pt.team_id THEN at_t.abbreviation
           ELSE ht_t.abbreviation
         END AS opp_abbr
       FROM player_team pt
-      JOIN bbref_schedule bs
-        ON (bs.home_team_id = pt.team_id OR bs.away_team_id = pt.team_id)
-      JOIN teams ht_t ON bs.home_team_id = ht_t.team_id
-      JOIN teams at_t ON bs.away_team_id = at_t.team_id
-      WHERE bs.game_date >= CURRENT_DATE
-      ORDER BY pt.player_id, bs.game_date ASC
+      JOIN analytics.games g
+        ON (g.home_team_id = pt.team_id OR g.away_team_id = pt.team_id)
+      JOIN analytics.teams ht_t ON g.home_team_id = ht_t.team_id
+      JOIN analytics.teams at_t ON g.away_team_id = at_t.team_id
+      WHERE g.status IS DISTINCT FROM 'Final'
+        AND g.start_time > now()
+      ORDER BY pt.player_id, g.start_time ASC
     )
 
     SELECT

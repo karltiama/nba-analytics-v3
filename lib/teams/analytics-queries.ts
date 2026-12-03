@@ -167,8 +167,12 @@ export async function getTeamRecentGames(
       tgs.team_ftm, tgs.team_fta,
       tgs.points_allowed, tgs.result
     FROM analytics.team_game_stats tgs
+    JOIN analytics.games g ON g.game_id = tgs.game_id
     JOIN analytics.teams opp ON opp.team_id = tgs.opponent_team_id
     WHERE tgs.team_id = $1
+      AND g.status = 'Final'
+      AND upper(coalesce(g.season_phase, 'REGULAR')) IN ('REGULAR', 'IST')
+      AND (g.start_time IS NULL OR g.start_time <= now())
       AND tgs.points_allowed IS NOT NULL
       AND tgs.result IS NOT NULL
   `;
@@ -179,7 +183,7 @@ export async function getTeamRecentGames(
     params.push(season);
     nextParam++;
   }
-  sql += ` ORDER BY tgs.game_date DESC NULLS LAST LIMIT $${nextParam}`;
+  sql += ` ORDER BY g.start_time DESC NULLS LAST, tgs.game_date DESC NULLS LAST, tgs.game_id DESC LIMIT $${nextParam}`;
   params.push(limit);
 
   const rows = await query(sql, params);
@@ -227,8 +231,12 @@ export async function getTeamTrendData(
       tgs.points_allowed,
       tgs.result
     FROM analytics.team_game_stats tgs
+    JOIN analytics.games g ON g.game_id = tgs.game_id
     JOIN analytics.teams opp ON opp.team_id = tgs.opponent_team_id
     WHERE tgs.team_id = $1
+      AND g.status = 'Final'
+      AND upper(coalesce(g.season_phase, 'REGULAR')) IN ('REGULAR', 'IST')
+      AND (g.start_time IS NULL OR g.start_time <= now())
       AND tgs.points_allowed IS NOT NULL
       AND tgs.result IS NOT NULL
   `;
@@ -239,7 +247,7 @@ export async function getTeamTrendData(
     params.push(season);
     nextParam++;
   }
-  sql += ` ORDER BY tgs.game_date DESC NULLS LAST LIMIT $${nextParam}`;
+  sql += ` ORDER BY g.start_time DESC NULLS LAST, tgs.game_date DESC NULLS LAST, tgs.game_id DESC LIMIT $${nextParam}`;
   params.push(limit);
 
   const rows = await query(sql, params);
