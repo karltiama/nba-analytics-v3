@@ -5,25 +5,38 @@
 locals {
   notification_alarm_prefix = "arn:aws:cloudwatch:us-east-1:260029269390:alarm:"
 
+  # P0 + hard missed-invocation / DLQ / archive integrity (immediate).
   critical_alarm_names = [
+    "court-context-storage-capacity-critical",
+    "court-context-scoreboard-missed-invocations",
     "court-context-game-status-sync-missed-cycles",
     "court-context-injuries-missed-cycles",
     "court-context-player-props-controller-missed-cycles",
-    "court-context-bdl-limiter-failure",
     "court-context-odds-scheduler-delivery-failure",
     "court-context-odds-scheduler-dlq-depth",
     "nba-player-props-dlq-not-empty",
+    "court-context-historical-finalizer-database-failure",
+    "nba-props-control-retention-database-failure",
+    "nba-props-control-retention-archive-failure",
+    "nba-props-control-retention-manifest-mismatch",
   ]
 
+  # P1 degraded / recoverable pipeline failures (short aggregation).
   warning_alarm_names = [
+    "court-context-storage-capacity-warning",
+    "court-context-nightly-storage-denied",
     "court-context-player-props-queue-backlog",
+    "court-context-player-props-admission-refused",
+    "court-context-scoreboard-reservation-still-active",
+    "court-context-bdl-limiter-failure",
+    "court-context-bdl-provider-429",
     "court-context-game_status_sync-run-failed",
     "court-context-injuries-run-failed",
     "court-context-nightly-run-failed",
+    "court-context-nightly-gap-reconciliation-failed",
     "court-context-odds-run-failed",
     "court-context-scoreboard-run-failed",
     "court-context-game-status-sync-readiness-not-ready",
-    "court-context-bdl-provider-429",
     "court-context-odds-provider-429",
     "court-context-odds-acquisition-failure",
     "court-context-odds-budget-exhausted",
@@ -39,6 +52,10 @@ locals {
     "nba-scoreboard-errors",
     "nba-player-props-controller-errors",
     "nba-player-props-worker-errors",
+    "court-context-historical-finalizer-errors",
+    "nba-acquisition-retention-errors",
+    "nba-props-control-retention-errors",
+    "nba-props-control-retention-deadline",
   ]
 
   critical_alarm_arns = [for name in local.critical_alarm_names : "${local.notification_alarm_prefix}${name}"]
@@ -48,15 +65,15 @@ locals {
 
 resource "aws_notifications_notification_configuration" "critical" {
   name                 = "court-context-critical"
-  description          = "Immediate ALARM emails for missed schedules, the shared limiter, and dead-letter delivery."
+  description          = "Immediate ALARM emails for P0 storage/archive integrity, missed live invocations, and dead-letter delivery."
   aggregation_duration = "NONE"
 
   depends_on = [aws_notifications_notification_hub.court_context]
 
   lifecycle {
     precondition {
-      condition     = length(local.critical_alarm_names) == 7 && length(local.warning_alarm_names) == 23 && length(distinct(concat(local.critical_alarm_names, local.warning_alarm_names))) == 30
-      error_message = "Critical and warning alarm lists must stay disjoint at 7 and 23."
+      condition     = length(local.critical_alarm_names) == 12 && length(local.warning_alarm_names) == 33 && length(distinct(concat(local.critical_alarm_names, local.warning_alarm_names))) == 45
+      error_message = "Critical and warning alarm lists must stay disjoint at 12 and 33 (P3 lock-refusal and mute low-coverage stay off this channel)."
     }
   }
 }

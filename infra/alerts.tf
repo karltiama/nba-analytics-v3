@@ -1,13 +1,24 @@
-# Court Context ingestion alert routing (Phase 1B.4).
+# Court Context ingestion alert routing (Phase 1B.4 / R6C.1).
 #
-# One SNS topic receives every BDL ingestion alarm. The email subscription is created only when
+# One SNS topic receives actionable ingestion alarms. The email subscription is created only when
 # ingestion_alert_email is set (tfvars, never committed). AWS sends a confirmation email; the
 # subscription delivers nothing until that link is clicked, so verify with a test publish.
 #
+# Severity policy (single topic; User Notifications may further group):
+# - P0 Critical: storage hard halt / multi-service DB failure / archive integrity / destructive
+#   surprise / major site outage. Always email.
+# - P1 Degraded: stale live feeds, failed nightly/props/odds/injuries pipelines, missed live cycles.
+#   Email while the family schedule is live.
+# - P2 Maintenance: finalizer backlog, retention lag, allocation approaching target, cost, S3 growth.
+#   Prefer /ops and budget alerts over high-frequency email.
+# - P3 Informational: success, expected no-op, normal lock refusal, routine capacity lines.
+#   Logs and /ops only — do not attach SNS.
+#
 # Off-season / frozen behaviour:
 # - Failure, 429, limiter and DLQ alarms use notBreaching: no invocations means no alert.
-# - Missed-cycle and backlog alarms treat missing data as breaching, so each one exists only
-#   while its family is live (local.family_schedule_enabled). A disabled family has no such alarm.
+# - Missed-cycle alarms treat missing Invocations datapoints as breaching because Lambda does not
+#   publish Sum=0 for idle minutes; silence is the failure signal. Each such alarm exists only
+#   while its family is live (local.family_schedule_enabled). Do not globally flip to notBreaching.
 #
 # Handlers for nightly, injuries, odds and status-sync catch errors and return a 500 body, so the
 # AWS/Lambda Errors metric misses them. The log metric filters below count those failures.
