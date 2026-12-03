@@ -95,6 +95,8 @@ export async function runPropsControlRetention(input: {
   preserved: number;
   reason?: string;
   preservedReasons?: Partial<Record<PropsControlPreserveReason, number>>;
+  eligibleRuns?: ControlRun[];
+  scannedRuns?: ControlRun[];
 }> {
   const mode = propsControlMode(input.env);
   if (mode === 'disabled') return { status: 'disabled', eligible: 0, expired: 0, preserved: 0 };
@@ -125,7 +127,15 @@ export async function runPropsControlRetention(input: {
   }
   const preserved = runs.length - ready.length;
   if (mode === 'plan') {
-    return { status: 'planned', eligible: ready.length, expired: 0, preserved, preservedReasons };
+    return {
+      status: 'planned',
+      eligible: ready.length,
+      expired: 0,
+      preserved,
+      preservedReasons,
+      eligibleRuns: ready,
+      scannedRuns: runs,
+    };
   }
   if (ready.length === 0) {
     return { status: 'executed', eligible: 0, expired: 0, preserved, preservedReasons };
