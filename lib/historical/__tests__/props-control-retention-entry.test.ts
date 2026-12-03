@@ -51,7 +51,7 @@ function memoryHistorical(pointers: Record<string, string>): PropsObjectStore {
   };
 }
 
-const PROD_URL = `postgresql://${encodeURIComponent(PROPS_CONTROL_RETENTION_USER)}:secret@${PROPS_CONTROL_RETENTION_HOST}:6543/postgres`;
+const PROD_URL = `postgresql://${encodeURIComponent(PROPS_CONTROL_RETENTION_USER)}:secret@${PROPS_CONTROL_RETENTION_HOST}:5432/postgres`;
 
 function queryStub(rows: Record<string, unknown>[] = []) {
   const calls: string[] = [];
@@ -110,8 +110,11 @@ describe('props control retention production entry', () => {
   it('asserts restricted executor identity for production URLs', () => {
     expect(assertPropsControlDatabaseIdentity(PROD_URL).user).toBe(PROPS_CONTROL_RETENTION_USER);
     expect(() => assertPropsControlDatabaseIdentity(
-      `postgresql://postgres.mbubzxjglvhaxikdghqb:x@${PROPS_CONTROL_RETENTION_HOST}:6543/postgres`,
+      `postgresql://postgres.mbubzxjglvhaxikdghqb:x@${PROPS_CONTROL_RETENTION_HOST}:5432/postgres`,
     )).toThrow(/restricted retention identity/);
+    expect(() => assertPropsControlDatabaseIdentity(
+      `postgresql://${encodeURIComponent(PROPS_CONTROL_RETENTION_USER)}:x@${PROPS_CONTROL_RETENTION_HOST}:6543/postgres`,
+    )).toThrow(/port is not approved/);
   });
 
   it('plans eligible restoration-owned runs without mutating', async () => {
@@ -257,6 +260,37 @@ describe('props control retention production entry', () => {
     });
     expect(overlap.status).toBe('overlap');
     expect(overlap.reason).toBe('advisory_lock');
+  });
+
+  it('refuses production execute without matching selection authorization', async () => {
+    const stub = queryStub([{
+      pull_run_id: '4',
+      game_id: '14',
+      status: 'success',
+      archive_status: 'archived',
+      archive_key: 'raw/source=balldontlie/league=nba/season=2026/entity=player_prop_snapshots/k.json.gz',
+      completed_at: '2026-01-01T00:00:00.000Z',
+    }]);
+    const cold = memoryColdStore();
+    const blocked = await runPropsControlRetentionEntry({
+      env: {
+        PROPS_CONTROL_RETENTION: 'execute',
+        PROPS_CONTROL_RETENTION_EXECUTE: 'authorized',
+        PROPS_CONTROL_RETENTION_TARGET: 'production',
+        PROPS_CONTROL_RETENTION_MANIFEST_SHA256: '0'.repeat(64),
+      },
+      connectionString: PROD_URL,
+      query: stub.query,
+      historicallyPreservedGameIds: new Set(['14']),
+      activeGameIds: new Set(),
+      coldStore: cold,
+      getPullArchive: async () => Buffer.from('pull'),
+      skipSessionAssert: true,
+      skipLock: true,
+    });
+    expect(blocked.status).toBe('blocked');
+    expect(blocked.reason).toMatch(/manifest authorization mismatch/);
+    expect(cold.puts).toBe(0);
   });
 
   it('builds create-only cold records with checksums', () => {

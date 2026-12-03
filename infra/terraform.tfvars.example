@@ -232,8 +232,11 @@ boxscore_lambda_env = {
 # historical_finalizer_enabled_schedule = "08"
 # historical_finalizer_database_url = "postgresql://court_context_finalizer_read.<project>:...@...pooler.supabase.com:5432/postgres"
 
-# Props control retention (plan mode only). Pass the pooler URL via TF_VAR_*; do not commit it.
+# Props control retention. Pass the session-mode (5432) URL via TF_VAR_*; do not commit it.
 # props_control_retention_package_ready = true
-# props_control_retention_database_url = "postgresql://court_context_props_control_retention.<project>:...@...pooler.supabase.com:6543/postgres"
+# props_control_retention_database_url = "postgresql://court_context_props_control_retention.<project>:...@...pooler.supabase.com:5432/postgres"
+# Temporary canary only:
+# props_control_retention_execute_authorized = true
+# props_control_retention_manifest_sha256 = "<64-hex selection sha>"
 
 

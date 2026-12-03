@@ -107,8 +107,14 @@ export function s3PropsControlColdStore(client: S3Client, bucket = PROPS_CONTROL
 export async function publishPropsControlMetadata(
   store: PropsControlColdStore,
   runs: readonly ControlRun[],
-): Promise<{ keys: string[]; created: number; existed: number }> {
+): Promise<{
+  keys: string[];
+  created: number;
+  existed: number;
+  evidence: Array<{ pullRunId: string; gameId: string; key: string; sha256: string }>;
+}> {
   const keys: string[] = [];
+  const evidence: Array<{ pullRunId: string; gameId: string; key: string; sha256: string }> = [];
   let created = 0;
   let existed = 0;
   for (const run of runs) {
@@ -122,10 +128,17 @@ export async function publishPropsControlMetadata(
     const read = await store.get(key, PROPS_CONTROL_COLD_MAX_BYTES);
     if (!read) throw new Error('props control cold readback missing');
     const decoded = decodePropsControlColdRecord(read);
-    if (decoded.sha256 !== record.sha256 || decoded.pullRunId !== run.pullRunId || decoded.gameId !== run.gameId) {
+    if (decoded.pullRunId !== run.pullRunId || decoded.gameId !== run.gameId) {
+      throw new Error('props control cold readback identity mismatch');
+    }
+    if (put === 'created' && decoded.sha256 !== record.sha256) {
       throw new Error('props control cold readback checksum mismatch');
     }
+    // Existing create-only objects keep their original checksum evidence.
+    const sha256 = put === 'created' ? record.sha256 : decoded.sha256;
+    if (!sha256 || !/^[0-9a-f]{64}$/.test(sha256)) throw new Error('props control cold checksum missing');
     keys.push(key);
+    evidence.push({ pullRunId: run.pullRunId, gameId: run.gameId, key, sha256 });
   }
-  return { keys, created, existed };
+  return { keys, created, existed, evidence };
 }

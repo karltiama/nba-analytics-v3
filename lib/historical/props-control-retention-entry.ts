@@ -21,10 +21,18 @@ import {
   type PropsControlPreserveReason,
 } from '@/lib/historical/props-control-retention';
 import {
+  assertManifestAuthorization,
+  buildPropsControlRetentionManifest,
+  propsControlManifestSha256,
+  propsControlSelectionSha256,
+  type PropsControlRetentionManifest,
+} from '@/lib/historical/props-control-retention-manifest';
+import {
   assertPropsControlDatabaseIdentity,
   assertPropsControlSession,
   PROPS_CONTROL_LOCK_KEY,
   PROPS_CONTROL_RETENTION_BUCKET,
+  PROPS_CONTROL_RETENTION_PORT,
   propsControlRunnerMode,
   PropsControlRetentionError,
 } from '@/lib/historical/props-control-retention-production';
@@ -90,7 +98,17 @@ export type PropsControlEntryResult = {
   reason?: string;
   preservedReasons?: Partial<Record<PropsControlPreserveReason, number>>;
   manifest?: PropsControlPlanManifest;
-  coldArchive?: { keys: string[]; created: number; existed: number };
+  retentionManifest?: PropsControlRetentionManifest;
+  retentionManifestSha256?: string;
+  coldArchive?: {
+    keys: string[];
+    created: number;
+    existed: number;
+    evidence?: Array<{ pullRunId: string; gameId: string; key: string; sha256: string }>;
+  };
+  deletedGameRuns?: number;
+  deletedOrphanPullRuns?: number;
+  deletedDailyAttempts?: number;
   lockHeld?: boolean;
   mutations: {
     database: number;
@@ -99,6 +117,10 @@ export type PropsControlEntryResult = {
     historicalPublicationsChanged: number;
   };
 };
+
+function eligibleIdentity(runs: readonly ControlRun[]): string {
+  return runs.map((run) => `${run.pullRunId}:${run.gameId}:${run.archiveKey}:${run.completedAt}`).sort().join('|');
+}
 
 async function loadActiveGameIds(query: Query): Promise<Set<string>> {
   const result = await query(PROPS_CONTROL_ACTIVE_GAMES_SQL);
@@ -278,7 +300,10 @@ export async function runPropsControlRetentionEntry(input: {
         mutations: emptyMutations,
       };
     }
-    assertPropsControlDatabaseIdentity(input.connectionString);
+    const identity = assertPropsControlDatabaseIdentity(input.connectionString);
+    if (identity.port !== PROPS_CONTROL_RETENTION_PORT) {
+      throw new PropsControlRetentionError('props control requires session-mode pooler port 5432 for advisory lock affinity');
+    }
     if (!input.skipSessionAssert) await assertPropsControlSession({ query: input.query });
   }
 
@@ -422,7 +447,184 @@ export async function runPropsControlRetentionEntry(input: {
       };
     }
 
-    let coldArchive: { keys: string[]; created: number; existed: number } | undefined;
+    const useDefiner = env.PROPS_CONTROL_RETENTION_TARGET === 'production' || env.PROPS_CONTROL_RETENTION_USE_DEFINER === '1';
+
+    // Explicit production/canary path: authorize selection → cold archive → revalidate → atomic expire.
+    if (useDefiner) {
+      const planned = await runPropsControlRetention({
+        env: { PROPS_CONTROL_RETENTION: 'plan' },
+        query: input.query,
+        historicallyPreservedGameIds: preservedIds,
+        activeGameIds,
+        hotWindowDays: days,
+      });
+      const ready = planned.eligibleRuns ?? [];
+      if (ready.length === 0) {
+        return {
+          status: 'executed',
+          mode: 'execute',
+          eligible: 0,
+          expired: 0,
+          preserved: planned.preserved,
+          preservedReasons: planned.preservedReasons,
+          lockHeld,
+          mutations: emptyMutations,
+        };
+      }
+      const verified = await verifyPullArchiveKeys(input.getPullArchive, ready);
+      if (!verified.ok) {
+        return {
+          status: 'blocked',
+          mode: 'execute',
+          eligible: ready.length,
+          expired: 0,
+          preserved: planned.preserved,
+          reason: verified.reason ?? 'pull_archive_unverified',
+          preservedReasons: planned.preservedReasons,
+          lockHeld,
+          mutations: emptyMutations,
+        };
+      }
+      const side = await buildPlanSideEffects(input.query, ready, days);
+      const selectionSha = propsControlSelectionSha256({
+        gameRuns: ready,
+        orphanPullRunIds: side.parentChildDependencies.orphanPullRunIds,
+        dailyAttemptDays: side.parentChildDependencies.dailyAttemptDays,
+      });
+      if (env.PROPS_CONTROL_RETENTION_TARGET === 'production') {
+        try {
+          assertManifestAuthorization(env, selectionSha);
+        } catch (err) {
+          return {
+            status: 'blocked',
+            mode: 'execute',
+            eligible: ready.length,
+            expired: 0,
+            preserved: planned.preserved,
+            reason: err instanceof Error ? err.message : 'manifest_authorization_failed',
+            retentionManifestSha256: selectionSha,
+            lockHeld,
+            mutations: emptyMutations,
+          };
+        }
+      }
+
+      let coldArchive: PropsControlEntryResult['coldArchive'];
+      try {
+        coldArchive = await publishPropsControlMetadata(input.coldStore, ready);
+      } catch (err) {
+        return {
+          status: 'blocked',
+          mode: 'execute',
+          eligible: ready.length,
+          expired: 0,
+          preserved: planned.preserved,
+          reason: err instanceof Error ? err.message : 'cold_archive_failed',
+          lockHeld,
+          mutations: emptyMutations,
+        };
+      }
+
+      const refreshed = await runPropsControlRetention({
+        env: { PROPS_CONTROL_RETENTION: 'plan' },
+        query: input.query,
+        historicallyPreservedGameIds: preservedIds,
+        activeGameIds,
+        hotWindowDays: days,
+      });
+      if (eligibleIdentity(refreshed.eligibleRuns ?? []) !== eligibleIdentity(ready)) {
+        return {
+          status: 'blocked',
+          mode: 'execute',
+          eligible: ready.length,
+          expired: 0,
+          preserved: planned.preserved,
+          reason: 'stale_manifest',
+          coldArchive,
+          lockHeld,
+          mutations: {
+            database: 0,
+            metadataExpired: 0,
+            archivesModified: coldArchive.created,
+            historicalPublicationsChanged: 0,
+          },
+        };
+      }
+
+      const coldByPullGame = new Map(
+        (coldArchive.evidence ?? []).map((row) => [`${row.pullRunId}:${row.gameId}`, { key: row.key, sha256: row.sha256 }]),
+      );
+      const retentionManifest = buildPropsControlRetentionManifest({
+        gameRuns: ready,
+        orphanPullRunIds: side.parentChildDependencies.orphanPullRunIds,
+        dailyAttemptDays: side.parentChildDependencies.dailyAttemptDays,
+        coldByPullGame,
+      });
+      const retentionManifestSha256 = propsControlManifestSha256(retentionManifest);
+
+      try {
+        const result = await input.query(
+          'SELECT raw.expire_props_control_retention($1::jsonb) AS result',
+          [JSON.stringify(retentionManifest)],
+        );
+        const payload = result.rows[0]?.result as Record<string, unknown> | string | null;
+        const parsed = typeof payload === 'string' ? JSON.parse(payload) as Record<string, unknown> : payload;
+        if (!parsed || typeof parsed !== 'object') throw new Error('expire_props_control_retention returned no result');
+        const deletedGameRuns = Number(parsed.deleted_game_runs ?? 0);
+        const deletedOrphanPullRuns = Number(parsed.deleted_orphan_pull_runs ?? 0);
+        const deletedDailyAttempts = Number(parsed.deleted_daily_attempts ?? 0);
+        if (deletedGameRuns !== ready.length) throw new Error('exact game-run deletion count mismatch');
+        if (deletedOrphanPullRuns !== side.expectedDeletionCounts.orphanPullRuns) {
+          throw new Error('exact orphan pull-run deletion count mismatch');
+        }
+        if (deletedDailyAttempts !== side.expectedDeletionCounts.dailyAttempts) {
+          throw new Error('exact daily-attempt deletion count mismatch');
+        }
+        const expired = deletedGameRuns + deletedOrphanPullRuns + deletedDailyAttempts;
+        return {
+          status: 'executed',
+          mode: 'execute',
+          eligible: ready.length,
+          expired,
+          preserved: planned.preserved,
+          preservedReasons: planned.preservedReasons,
+          coldArchive,
+          retentionManifest,
+          retentionManifestSha256: selectionSha,
+          deletedGameRuns,
+          deletedOrphanPullRuns,
+          deletedDailyAttempts,
+          lockHeld,
+          mutations: {
+            database: expired,
+            metadataExpired: expired,
+            archivesModified: coldArchive.created,
+            historicalPublicationsChanged: 0,
+          },
+        };
+      } catch (err) {
+        return {
+          status: 'blocked',
+          mode: 'execute',
+          eligible: ready.length,
+          expired: 0,
+          preserved: planned.preserved,
+          reason: err instanceof Error ? err.message : 'expire_failed',
+          coldArchive,
+          retentionManifest,
+          retentionManifestSha256,
+          lockHeld,
+          mutations: {
+            database: 0,
+            metadataExpired: 0,
+            archivesModified: coldArchive.created,
+            historicalPublicationsChanged: 0,
+          },
+        };
+      }
+    }
+
+    let coldArchive: PropsControlEntryResult['coldArchive'];
     const executed = await runPropsControlRetention({
       env: {
         PROPS_CONTROL_RETENTION: 'execute',
@@ -450,6 +652,9 @@ export async function runPropsControlRetentionEntry(input: {
       reason: executed.reason,
       preservedReasons: executed.preservedReasons,
       coldArchive,
+      deletedGameRuns: executed.deletedGameRuns,
+      deletedOrphanPullRuns: executed.deletedOrphanPullRuns,
+      deletedDailyAttempts: executed.deletedDailyAttempts,
       lockHeld,
       mutations: {
         database: executed.expired,

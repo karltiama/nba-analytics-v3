@@ -12,7 +12,9 @@ export class PropsControlRetentionError extends Error {
 
 export const PROPS_CONTROL_RETENTION_PROJECT = 'mbubzxjglvhaxikdghqb';
 export const PROPS_CONTROL_RETENTION_HOST = 'aws-1-us-east-2.pooler.supabase.com';
-export const PROPS_CONTROL_RETENTION_PORT = 6543;
+/** Session-mode pooler port. Required for session advisory lock 874211. */
+export const PROPS_CONTROL_RETENTION_PORT = 5432;
+export const PROPS_CONTROL_RETENTION_TRANSACTION_PORT = 6543;
 export const PROPS_CONTROL_RETENTION_DATABASE = 'postgres';
 export const PROPS_CONTROL_RETENTION_ROLE = 'court_context_props_control_retention';
 export const PROPS_CONTROL_RETENTION_USER = `court_context_props_control_retention.${PROPS_CONTROL_RETENTION_PROJECT}`;

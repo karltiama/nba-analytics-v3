@@ -18,7 +18,7 @@ SELECT gr.pull_run_id::text AS pull_run_id,
        gr.status,
        gr.archive_status,
        gr.archive_key,
-       gr.completed_at
+       to_char(gr.completed_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS completed_at
 FROM raw.player_prop_game_runs gr
 WHERE gr.status IN ('success', 'error')
   AND gr.archive_status = 'archived'
@@ -30,7 +30,7 @@ WHERE gr.status IN ('success', 'error')
     WHERE open_run.game_id = gr.game_id
       AND (open_run.status = 'started' OR open_run.archive_status IN ('pending', 'failed'))
   )
-ORDER BY gr.completed_at, gr.pull_run_id
+ORDER BY gr.completed_at, gr.pull_run_id, gr.game_id
 LIMIT $2
 `.trim();
 
@@ -88,6 +88,13 @@ export async function runPropsControlRetention(input: {
   hotWindowDays?: number;
   archiveMetadata?: (runs: readonly ControlRun[]) => Promise<void>;
   verifyPullArchives?: (runs: readonly ControlRun[]) => Promise<{ ok: boolean; reason?: string }>;
+  /** Production path: atomic expire via restricted definer function. Skips direct DELETE. */
+  expireAuthorizedBatch?: (runs: readonly ControlRun[]) => Promise<{
+    expired: number;
+    deletedGameRuns: number;
+    deletedOrphanPullRuns: number;
+    deletedDailyAttempts: number;
+  }>;
 }): Promise<{
   status: 'disabled' | 'planned' | 'executed' | 'blocked';
   eligible: number;
@@ -97,6 +104,9 @@ export async function runPropsControlRetention(input: {
   preservedReasons?: Partial<Record<PropsControlPreserveReason, number>>;
   eligibleRuns?: ControlRun[];
   scannedRuns?: ControlRun[];
+  deletedGameRuns?: number;
+  deletedOrphanPullRuns?: number;
+  deletedDailyAttempts?: number;
 }> {
   const mode = propsControlMode(input.env);
   if (mode === 'disabled') return { status: 'disabled', eligible: 0, expired: 0, preserved: 0 };
@@ -164,6 +174,19 @@ export async function runPropsControlRetention(input: {
     }
   }
   await input.archiveMetadata(ready);
+  if (input.expireAuthorizedBatch) {
+    const expiredBatch = await input.expireAuthorizedBatch(ready);
+    return {
+      status: 'executed',
+      eligible: ready.length,
+      expired: expiredBatch.expired,
+      preserved,
+      preservedReasons,
+      deletedGameRuns: expiredBatch.deletedGameRuns,
+      deletedOrphanPullRuns: expiredBatch.deletedOrphanPullRuns,
+      deletedDailyAttempts: expiredBatch.deletedDailyAttempts,
+    };
+  }
   let expired = 0;
   for (const run of ready) {
     const deleted = await input.query(
@@ -209,5 +232,8 @@ export async function runPropsControlRetention(input: {
     expired: expired + pulls.rows.length + daysExpired.rows.length,
     preserved,
     preservedReasons,
+    deletedGameRuns: expired,
+    deletedOrphanPullRuns: pulls.rows.length,
+    deletedDailyAttempts: daysExpired.rows.length,
   };
 }

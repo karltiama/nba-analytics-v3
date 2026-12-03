@@ -15,6 +15,18 @@ variable "props_control_retention_package_ready" {
   default     = false
 }
 
+variable "props_control_retention_execute_authorized" {
+  description = "Temporary canary only. When true with a manifest sha, sets execute authorization. Defaults false."
+  type        = bool
+  default     = false
+}
+
+variable "props_control_retention_manifest_sha256" {
+  description = "Exact selection sha256 required for a one-shot execute canary. Empty keeps plan mode."
+  type        = string
+  default     = ""
+}
+
 locals {
   props_control_retention_raw_prefix    = trimsuffix(var.nba_raw_prefix, "/")
   props_control_retention_pull_archives = "arn:aws:s3:::${var.nba_data_bucket_name}/${local.props_control_retention_raw_prefix}/source=balldontlie/league=nba/season=*/entity=player_prop_snapshots/*"
@@ -153,16 +165,22 @@ resource "aws_lambda_function" "props_control_retention" {
   handler          = "index.handler"
   runtime          = "nodejs22.x"
   architectures    = ["x86_64"]
-  timeout          = 30
+  timeout          = 60
   memory_size      = 256
   source_code_hash = data.archive_file.props_control_retention[0].output_base64sha256
 
   environment {
     variables = merge(
       {
-        PROPS_CONTROL_RETENTION        = "plan"
         PROPS_CONTROL_RETENTION_TARGET = "production"
-        # PROPS_CONTROL_RETENTION_EXECUTE is intentionally absent.
+      },
+      var.props_control_retention_execute_authorized && var.props_control_retention_manifest_sha256 != "" ? {
+        PROPS_CONTROL_RETENTION                 = "execute"
+        PROPS_CONTROL_RETENTION_EXECUTE         = "authorized"
+        PROPS_CONTROL_RETENTION_MANIFEST_SHA256 = var.props_control_retention_manifest_sha256
+        } : {
+        PROPS_CONTROL_RETENTION = "plan"
+        # PROPS_CONTROL_RETENTION_EXECUTE is intentionally absent in plan mode.
       },
       var.props_control_retention_database_url == "" ? {} : {
         PROPS_CONTROL_RETENTION_DATABASE_URL = var.props_control_retention_database_url
@@ -176,8 +194,15 @@ resource "aws_lambda_function" "props_control_retention" {
       error_message = "The props control retention database URL must use court_context_props_control_retention."
     }
     precondition {
-      condition     = var.props_control_retention_database_url == "" || can(regex(":6543(/|\\?|$)", var.props_control_retention_database_url))
-      error_message = "The props control retention database URL must use pooler port 6543."
+      condition     = var.props_control_retention_database_url == "" || can(regex(":5432(/|\\?|$)", var.props_control_retention_database_url))
+      error_message = "The props control retention database URL must use session-mode pooler port 5432."
+    }
+    precondition {
+      condition = !var.props_control_retention_execute_authorized || (
+        var.props_control_retention_manifest_sha256 != ""
+        && can(regex("^[0-9a-f]{64}$", var.props_control_retention_manifest_sha256))
+      )
+      error_message = "Execute authorization requires a 64-hex selection sha256."
     }
   }
 }
