@@ -1,4 +1,5 @@
 import { hasCompletedSeasonStats } from '@/lib/players/season-stats-empty';
+import { formatShootingRatioPercent } from '@/lib/players/stat-display';
 
 interface PlayerSeasonStatsProps {
   seasonStats: {
@@ -117,7 +118,7 @@ export function PlayerSeasonStats({ seasonStats, seasonLabel }: PlayerSeasonStat
         <div>
           <div className="text-sm text-zinc-600 dark:text-zinc-400">FG%</div>
           <div className="text-2xl font-bold">
-            {seasonStats.fg_pct ? Number(seasonStats.fg_pct).toFixed(1) + '%' : '-'}
+            {formatShootingRatioPercent(seasonStats.fg_pct)}
           </div>
           {seasonStats.total_fgm !== undefined && seasonStats.total_fga !== undefined && (
             <div className="text-xs text-zinc-500">
@@ -126,14 +127,14 @@ export function PlayerSeasonStats({ seasonStats, seasonLabel }: PlayerSeasonStat
           )}
           {seasonStats.efg_pct !== null && seasonStats.efg_pct !== undefined && (
             <div className="text-xs text-green-600 dark:text-green-400 mt-1">
-              eFG%: {Number(seasonStats.efg_pct).toFixed(1)}%
+              eFG%: {formatShootingRatioPercent(seasonStats.efg_pct)}
             </div>
           )}
         </div>
         <div>
           <div className="text-sm text-zinc-600 dark:text-zinc-400">3P%</div>
           <div className="text-2xl font-bold">
-            {seasonStats.three_pct ? Number(seasonStats.three_pct).toFixed(1) + '%' : '-'}
+            {formatShootingRatioPercent(seasonStats.three_pct)}
           </div>
           {seasonStats.total_3pm !== undefined && seasonStats.total_3pa !== undefined && (
             <div className="text-xs text-zinc-500">
@@ -144,7 +145,7 @@ export function PlayerSeasonStats({ seasonStats, seasonLabel }: PlayerSeasonStat
         <div>
           <div className="text-sm text-zinc-600 dark:text-zinc-400">FT%</div>
           <div className="text-2xl font-bold">
-            {seasonStats.ft_pct ? Number(seasonStats.ft_pct).toFixed(1) + '%' : '-'}
+            {formatShootingRatioPercent(seasonStats.ft_pct)}
           </div>
           {seasonStats.total_ftm !== undefined && seasonStats.total_fta !== undefined && (
             <div className="text-xs text-zinc-500">
