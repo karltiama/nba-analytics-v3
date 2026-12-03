@@ -14,7 +14,7 @@ import {
   PLAYER_PROP_SNAPSHOT_SOURCE,
   type PlayerPropArchiveRow,
 } from '../player-prop-snapshot-archive';
-import { executeHistoricalFinalizer, handler, runHistoricalFinalizer } from '../historical-finalizer';
+import { assertProductionFinalizerEnv, executeHistoricalFinalizer, handler, runHistoricalFinalizer } from '../historical-finalizer';
 
 const GAME: ResearchGame = { gameId: '930001', season: '2026', startTime: '2026-12-15T23:00:00.000Z', status: 'Final' };
 
@@ -22,9 +22,10 @@ const pull: ArchivedPull = {
   pullRunId: '10',
   coverage: 'archived',
   archiveKey: 'pull-10',
-  observedAt: '2026-12-15T18:00:00.000Z',
-  controllerEnqueuedAt: '2026-12-15T17:00:00.000Z',
+  observedAt: '2026-12-15T22:48:00.000Z',
+  controllerEnqueuedAt: '2026-12-15T22:47:00.000Z',
   observationClock: 'RESPONSE_RECEIVED',
+  universe: 'closing',
   rows: [{
     playerId: 7,
     playerName: 'A',
@@ -42,6 +43,27 @@ const pull: ArchivedPull = {
 };
 
 describe('historical finalizer entry', () => {
+  it('accepts only the finalizer read role, including the pooler suffix', () => {
+    const env = {
+      HISTORICAL_FINALIZER: 'enabled',
+      HISTORICAL_FINALIZER_TARGET: 'production',
+      HISTORICAL_FINALIZER_EXECUTE: 'authorized',
+      HISTORICAL_FINALIZER_BUCKET: 'nba-analytics-data-260029269390',
+    };
+    expect(assertProductionFinalizerEnv({
+      ...env,
+      SUPABASE_DB_URL: 'postgresql://court_context_finalizer_read@127.0.0.1:5432/postgres',
+    }).connectionString).toContain('court_context_finalizer_read');
+    expect(assertProductionFinalizerEnv({
+      ...env,
+      SUPABASE_DB_URL: 'postgresql://court_context_finalizer_read.projectref@127.0.0.1:5432/postgres',
+    }).bucket).toBe('nba-analytics-data-260029269390');
+    expect(() => assertProductionFinalizerEnv({
+      ...env,
+      SUPABASE_DB_URL: 'postgresql://court_context_ingestion.projectref@127.0.0.1:5432/postgres',
+    })).toThrow(/read role/);
+  });
+
   it('stays disabled for a handler invocation and an unset dry run', async () => {
     await expect(handler()).resolves.toEqual({ status: 'disabled', processed: 0 });
     await expect(runHistoricalFinalizer({ env: {} })).resolves.toEqual({ status: 'disabled', processed: 0 });
@@ -85,7 +107,7 @@ describe('historical finalizer entry', () => {
       odds_american: -110,
       odds_decimal: 1.91,
       implied_probability: 0.52,
-      snapshot_at: '2026-12-15T18:00:00.000Z',
+      snapshot_at: '2026-12-15T22:48:00.000Z',
       game_start_time: '2026-12-15T23:00:00.000Z',
       source: PLAYER_PROP_SNAPSHOT_SOURCE,
       pull_run_id: 10,
@@ -99,10 +121,10 @@ describe('historical finalizer entry', () => {
       gameId: '940010',
       sourceGameId: 940010,
       gameDate: '2026-12-15',
-      snapshotAt: '2026-12-15T18:00:00.000Z',
+      snapshotAt: '2026-12-15T22:48:00.000Z',
       gameStartTime: '2026-12-15T23:00:00.000Z',
       rows: [row],
-      observation: { observedAt: '2026-12-15T18:00:00.000Z', controllerEnqueuedAt: '2026-12-15T17:00:00.000Z' },
+      observation: { observedAt: '2026-12-15T22:48:00.000Z', controllerEnqueuedAt: '2026-12-15T22:47:00.000Z' },
     });
     const archives = new InMemoryArchiveStore();
     const written = await writeArchiveObject({ store: archives, key: 'pull-10', envelope });
@@ -114,7 +136,7 @@ describe('historical finalizer entry', () => {
       if (sql.includes('FROM analytics.games')) {
         return { rows: [{ game_id: '940010', season: '2026', start_time: '2026-12-15T23:00:00.000Z', status: 'Final' }] };
       }
-      return { rows: [{ pull_run_id: '10', status: 'success', archive_status: 'archived', archive_key: 'pull-10', completed_at: '2026-12-15T18:05:00.000Z' }] };
+      return { rows: [{ pull_run_id: '10', status: 'success', archive_status: 'archived', archive_key: 'pull-10', completed_at: '2026-12-15T22:50:00.000Z', universe: 'closing' }] };
     };
     const finalized = await executeHistoricalFinalizer({
       query: { query },
@@ -152,7 +174,7 @@ describe('historical finalizer entry', () => {
       observationStore: denied,
       researchStore: denied,
     });
-    expect(deniedRun.results).toEqual([{ gameId: '940011', status: 'failed' }]);
+    expect(deniedRun.results).toEqual([{ gameId: '940011', status: 'failed', reason: 'denied' }]);
     expect(denied.objects.size).toBe(0);
 
     const corrupt = Object.assign(new MemoryPropsObjectStore(), {
@@ -165,7 +187,7 @@ describe('historical finalizer entry', () => {
       observationStore: corrupt,
       researchStore: corrupt,
     });
-    expect(corruptRun.results).toEqual([{ gameId: '940011', status: 'failed' }]);
+    expect(corruptRun.results).toEqual([{ gameId: '940011', status: 'failed', reason: 'corrupt' }]);
   });
 
   it('skips a restoration game, reuses research, and writes nothing when both pointers exist', async () => {
@@ -178,7 +200,7 @@ describe('historical finalizer entry', () => {
       observationStore: restored,
       researchStore: restored,
     });
-    expect(restoredRun.results).toEqual([{ gameId: '940201', status: 'already_preserved' }]);
+    expect(restoredRun.results).toEqual([{ gameId: '940201', status: 'already_preserved', reason: 'restoration_owned' }]);
     expect(restored.objects.has(researchPointerKey('940201'))).toBe(false);
     expect(restored.objects.size).toBe(before);
 
@@ -198,7 +220,7 @@ describe('historical finalizer entry', () => {
       observationStore: researched,
       researchStore: researched,
     });
-    expect(second.results).toEqual([{ gameId: '940202', status: 'already_finalized' }]);
+    expect(second.results).toEqual([{ gameId: '940202', status: 'already_finalized', reason: 'already_finalized' }]);
     expect(researched.objects.size).toBe(keys);
 
     const both = new MemoryPropsObjectStore();
@@ -211,7 +233,7 @@ describe('historical finalizer entry', () => {
       observationStore: both,
       researchStore: both,
     });
-    expect(conflict.results).toEqual([{ gameId: '940203', status: 'conflict' }]);
+    expect(conflict.results).toEqual([{ gameId: '940203', status: 'conflict', reason: 'publication_ownership' }]);
     expect(both.objects.size).toBe(bothBefore);
   });
 
@@ -225,7 +247,7 @@ describe('historical finalizer entry', () => {
       observationStore: denied,
       researchStore: denied,
     });
-    expect(deniedRun.results).toEqual([{ gameId: '940204', status: 'failed' }]);
+    expect(deniedRun.results).toEqual([{ gameId: '940204', status: 'failed', reason: 'denied' }]);
     expect(denied.objects.size).toBe(0);
 
     const corrupt = new MemoryPropsObjectStore();
@@ -239,7 +261,7 @@ describe('historical finalizer entry', () => {
       observationStore: corrupt,
       researchStore: corrupt,
     });
-    expect(corruptRun.results).toEqual([{ gameId: '940205', status: 'failed' }]);
+    expect(corruptRun.results).toEqual([{ gameId: '940205', status: 'failed', reason: 'corrupt' }]);
     expect(new Set(corrupt.objects.keys())).toEqual(keys);
   });
 
@@ -273,6 +295,141 @@ describe('historical finalizer entry', () => {
     await expect(store.putPointer(restorationPointerKey('940207'), Buffer.from('{}\n'), { ifNoneMatch: '*' })).rejects.toMatchObject({ code: 'not_covered' });
     expect(sent).toEqual(['list', 'list']);
   });
+
+  it('passes an older pending game and finalizes the newer game', async () => {
+    const newer = await archivesFor('940302');
+    const seen: string[] = [];
+    const query = async (sql: string, params?: readonly unknown[]) => {
+      seen.push(sql);
+      if (sql.includes('pg_try_advisory_lock')) return { rows: [{ locked: true }] };
+      if (sql.includes('pg_advisory_unlock')) return { rows: [] };
+      if (sql.includes('FROM analytics.games')) {
+        expect(sql).toContain('start_time DESC');
+        return { rows: [
+          { game_id: '940301', season: '2026', start_time: '2026-12-16T00:00:00.000Z', status: 'Final' },
+          { game_id: '940302', season: '2026', start_time: '2026-12-15T23:00:00.000Z', status: 'Final' },
+        ] };
+      }
+      if (String(params?.[0]) === '940301') {
+        return { rows: [{ pull_run_id: '1', status: 'started', archive_status: 'pending', archive_key: null, completed_at: null, universe: null }] };
+      }
+      return { rows: [{ pull_run_id: '10', status: 'success', archive_status: 'archived', archive_key: 'pull-940302', completed_at: '2026-12-15T22:50:00.000Z', universe: 'closing' }] };
+    };
+    const objects = new MemoryPropsObjectStore();
+    const run = await executeHistoricalFinalizer({
+      query: { query },
+      archiveStore: newer,
+      observationStore: objects,
+      researchStore: objects,
+      maxGames: 5,
+      now: new Date('2026-12-16T12:00:00.000Z'),
+    });
+    expect(run.results.map((row) => [row.gameId, row.status, row.reason])).toEqual([
+      ['940301', 'pending', 'pending'],
+      ['940302', 'complete', 'published'],
+    ]);
+    expect(run.processed).toBe(1);
+    expect(run.budgets.archiveReads).toBe(1);
+    expect(seen.some((sql) => sql.includes('LIMIT $1') && !sql.includes('start_time DESC'))).toBe(false);
+  });
+
+  it('finalizes only the requested game id and still requires a canonical close', async () => {
+    const objects = new MemoryPropsObjectStore();
+    const missing = await executeHistoricalFinalizer({
+      query: { query: queryFor('940303') },
+      archiveStore: new InMemoryArchiveStore(),
+      observationStore: objects,
+      researchStore: objects,
+      gameId: '940303',
+      maxGames: 5,
+    });
+    expect(missing.results).toEqual([{ gameId: '940303', status: 'incomplete', reason: 'incomplete' }]);
+    expect(objects.objects.size).toBe(0);
+
+    const archives = await archivesFor('940304');
+    const published = await executeHistoricalFinalizer({
+      query: { query: async (sql, params) => {
+        if (sql.includes('g.game_id = $1')) {
+          expect(params).toEqual(['940304']);
+          return { rows: [{ game_id: '940304', season: '2026', start_time: '2026-12-15T23:00:00.000Z', status: 'Final' }] };
+        }
+        return queryFor('940304', true)(sql);
+      } },
+      archiveStore: archives,
+      observationStore: objects,
+      researchStore: objects,
+      gameId: '940304',
+      maxGames: 5,
+    });
+    expect(published.results[0]).toMatchObject({ gameId: '940304', status: 'complete', reason: 'published' });
+    const served = await serveFinalizedHistorical({
+      dateEt: '2026-12-15',
+      gameId: '940304',
+      limit: 25,
+      offset: 0,
+      store: objects,
+    });
+    expect(served.rows[0]?.sourceTable).toBe('s3.props_research');
+  });
+
+  it('does not publish when the closing archive is outside the window or the clock is invalid', async () => {
+    const outside = await archivesFor('940305');
+    const outsideObjects = new MemoryPropsObjectStore();
+    const outsideRun = await executeHistoricalFinalizer({
+      query: { query: queryFor('940305', true) },
+      archiveStore: outside,
+      observationStore: outsideObjects,
+      researchStore: outsideObjects,
+      maxGames: 5,
+      now: new Date('2026-12-16T12:00:00.000Z'),
+    });
+    expect(outsideRun.results[0]?.status).toBe('complete');
+
+    const early = new InMemoryArchiveStore();
+    const earlyEnvelope = buildArchiveEnvelope({
+      season: 2026,
+      pullRunId: 10,
+      gameId: '940306',
+      sourceGameId: 940306,
+      gameDate: '2026-12-15',
+      snapshotAt: '2026-12-15T18:00:00.000Z',
+      gameStartTime: '2026-12-15T23:00:00.000Z',
+      rows: [{
+        game_id: '940306', source_game_id: 940306, player_id: '17', source_player_id: 17, player_name: 'Neto',
+        team_id: '1', opponent_id: '2', sportsbook: 'draftkings', prop_type: 'points', market_type: 'over_under',
+        side: 'over', line_value: 20.5, odds_american: -110, odds_decimal: 1.91, implied_probability: 0.52,
+        snapshot_at: '2026-12-15T18:00:00.000Z', game_start_time: '2026-12-15T23:00:00.000Z',
+        source: PLAYER_PROP_SNAPSHOT_SOURCE, pull_run_id: 10, game_run_id: '10:940306', provider_updated_at: null, raw_json: { id: 1 },
+      }],
+      observation: { observedAt: '2026-12-15T18:00:00.000Z', controllerEnqueuedAt: '2026-12-15T17:00:00.000Z' },
+    });
+    expect((await writeArchiveObject({ store: early, key: 'pull-940306', envelope: earlyEnvelope })).ok).toBe(true);
+    const earlyObjects = new MemoryPropsObjectStore();
+    const earlyRun = await executeHistoricalFinalizer({
+      query: { query: queryFor('940306', true) },
+      archiveStore: early,
+      observationStore: earlyObjects,
+      researchStore: earlyObjects,
+      maxGames: 5,
+      now: new Date('2026-12-16T12:00:00.000Z'),
+    });
+    expect(earlyRun.results[0]).toMatchObject({ status: 'outside_window', reason: 'outside_window' });
+    expect(earlyObjects.objects.size).toBe(0);
+
+    const broken = new InMemoryArchiveStore();
+    broken.objects.set('pull-940307', { body: Buffer.from('not-an-archive'), metadata: {} });
+    const brokenObjects = new MemoryPropsObjectStore();
+    const brokenRun = await executeHistoricalFinalizer({
+      query: { query: queryFor('940307', true) },
+      archiveStore: broken,
+      observationStore: brokenObjects,
+      researchStore: brokenObjects,
+      maxGames: 5,
+      now: new Date('2026-12-16T12:00:00.000Z'),
+    });
+    expect(['invalid_clock', 'incomplete', 'failed']).toContain(brokenRun.results[0]?.status);
+    expect(brokenObjects.objects.size).toBe(0);
+  });
 });
 
 function restorationArtifact(gameId: string) {
@@ -294,7 +451,7 @@ function queryFor(gameId: string, withRun = false) {
       return { rows: [{ game_id: gameId, season: '2026', start_time: '2026-12-15T23:00:00.000Z', status: 'Final' }] };
     }
     if (!withRun) return { rows: [] };
-    return { rows: [{ pull_run_id: '10', status: 'success', archive_status: 'archived', archive_key: `pull-${gameId}`, completed_at: '2026-12-15T18:05:00.000Z' }] };
+    return { rows: [{ pull_run_id: '10', status: 'success', archive_status: 'archived', archive_key: `pull-${gameId}`, completed_at: '2026-12-15T22:50:00.000Z', universe: 'closing' }] };
   };
 }
 
@@ -315,7 +472,7 @@ async function archivesFor(gameId: string): Promise<InMemoryArchiveStore> {
     odds_american: -110,
     odds_decimal: 1.91,
     implied_probability: 0.52,
-    snapshot_at: '2026-12-15T18:00:00.000Z',
+    snapshot_at: '2026-12-15T22:48:00.000Z',
     game_start_time: '2026-12-15T23:00:00.000Z',
     source: PLAYER_PROP_SNAPSHOT_SOURCE,
     pull_run_id: 10,
@@ -329,10 +486,10 @@ async function archivesFor(gameId: string): Promise<InMemoryArchiveStore> {
     gameId,
     sourceGameId: Number(gameId),
     gameDate: '2026-12-15',
-    snapshotAt: '2026-12-15T18:00:00.000Z',
+    snapshotAt: '2026-12-15T22:48:00.000Z',
     gameStartTime: '2026-12-15T23:00:00.000Z',
     rows: [row],
-    observation: { observedAt: '2026-12-15T18:00:00.000Z', controllerEnqueuedAt: '2026-12-15T17:00:00.000Z' },
+    observation: { observedAt: '2026-12-15T22:48:00.000Z', controllerEnqueuedAt: '2026-12-15T22:47:00.000Z' },
   });
   const archives = new InMemoryArchiveStore();
   const written = await writeArchiveObject({ store: archives, key: `pull-${gameId}`, envelope });
