@@ -76,7 +76,7 @@ describe.skipIf(!enabled)('isolated finalizer publication', () => {
     if (!config) return;
     const s3 = createStorageItS3Client(config);
     for (const gameId of GAMES) {
-      for (const schema of ['props-source-restoration.v1', 'props-observations.v1', 'props-research.v1', 'props-publication-owner.v1']) {
+      for (const schema of ['props-source-restoration.v1', 'props-observations.v1', 'props-research.v1', 'props-research.v2', 'props-publication-owner.v1']) {
         const prefix = `historical-props/schema=${schema}/game=${gameId}/`;
         const listed = await s3.send(new ListObjectsV2Command({ Bucket: config.s3Bucket, Prefix: prefix }));
         for (const item of listed.Contents ?? []) {
@@ -123,7 +123,7 @@ describe.skipIf(!enabled)('isolated finalizer publication', () => {
     expect(await listKeys(s3, config.s3Bucket, '940402')).toEqual([]);
 
     const research = s3PropsObjectStore(s3, config.s3Bucket);
-    await research.putPointer(researchPointerKey('940403'), Buffer.from(`${JSON.stringify({ gameId: '940403', schema: 'props-research.v1' })}\n`), { ifNoneMatch: '*' });
+    await research.putPointer(researchPointerKey('940403'), Buffer.from(`${JSON.stringify({ gameId: '940403', schema: 'props-research.v2' })}\n`), { ifNoneMatch: '*' });
     const researchKeys = await listKeys(s3, config.s3Bucket, '940403');
     const researchQuery = queryFor(config, '940403');
     await researchQuery.client.connect();
@@ -308,7 +308,8 @@ describe.skipIf(!enabled)('isolated finalizer publication', () => {
       store: objects,
     });
     expect(served.sourceTable).toBe('s3.props_research');
-    expect(served.rows.map((row) => [row.playerId, row.lineValue]).sort()).toEqual([[17, 21.5], [18, 5.5]]);
+    // Fixed-threshold research keeps 20.5 as its own market even after the board moves to 21.5.
+    expect(served.rows.map((row) => [row.playerId, row.lineValue]).sort()).toEqual([[17, 20.5], [17, 21.5], [18, 5.5]]);
     const archived = await readPublishedGame(objects, 940410);
     expect(archived.rows.map((row) => [row.playerId, row.lineValue]).sort()).toEqual([[17, '20.5'], [17, '21.5'], [18, '5.5']]);
     const duplicate = await executeHistoricalFinalizer({
@@ -438,7 +439,7 @@ function loopbackQuery(
 
 async function listKeys(s3: ReturnType<typeof createStorageItS3Client>, bucket: string, gameId: string): Promise<string[]> {
   const keys: string[] = [];
-  for (const schema of ['props-source-restoration.v1', 'props-observations.v1', 'props-research.v1', 'props-publication-owner.v1']) {
+  for (const schema of ['props-source-restoration.v1', 'props-observations.v1', 'props-research.v1', 'props-research.v2', 'props-publication-owner.v1']) {
     const listed = await s3.send(new ListObjectsV2Command({
       Bucket: bucket,
       Prefix: `historical-props/schema=${schema}/game=${gameId}/`,

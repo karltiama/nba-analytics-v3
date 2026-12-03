@@ -7,7 +7,7 @@
  */
 import { PROPS_ARCHIVE_MAX_POINTER_BYTES } from '@/lib/historical/props-observation';
 import { PropsArchiveError, type PropsObjectStore } from '@/lib/historical/props-observation-archive';
-import { researchPointerKey } from '@/lib/historical/props-research-archive';
+import { researchPointerCandidates } from '@/lib/historical/props-research-archive';
 import { restorationPointerKey } from '@/lib/historical/props-source-archive';
 
 export type HistoricalPopulation = 'restoration' | 'finalized' | 'missing' | 'denied' | 'corrupt' | 'conflict';
@@ -40,10 +40,20 @@ async function readPointer(store: PropsObjectStore, key: string, gameId: string)
   }
 }
 
+async function readResearchPointer(store: PropsObjectStore, gameId: string): Promise<'present' | 'missing' | 'denied' | 'corrupt'> {
+  let sawMissing = false;
+  for (const key of researchPointerCandidates(gameId)) {
+    const status = await readPointer(store, key, gameId);
+    if (status === 'present' || status === 'denied' || status === 'corrupt') return status;
+    sawMissing = true;
+  }
+  return sawMissing ? 'missing' : 'missing';
+}
+
 export async function selectHistoricalPopulation(store: PropsObjectStore, gameId: string): Promise<HistoricalPopulation> {
   if (!/^[0-9]+$/.test(gameId)) return 'corrupt';
   const restoration = await readPointer(store, restorationPointerKey(gameId), gameId);
-  const research = await readPointer(store, researchPointerKey(gameId), gameId);
+  const research = await readResearchPointer(store, gameId);
   if (restoration === 'denied' || research === 'denied') return 'denied';
   if (restoration === 'corrupt' || research === 'corrupt') return 'corrupt';
   if (restoration === 'present' && research === 'present') return 'conflict';

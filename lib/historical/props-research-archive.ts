@@ -4,6 +4,8 @@
  * The existing closing.json writer is a different contract: it does not carry
  * first-seen rows or that checksum.
  *
+ * New publications write props-research.v2 (fixed-threshold identity).
+ * Readers accept v2 first, then previously published v1 pointers.
  * A Final game is published once for a source checksum. An in-progress game is
  * not published. A later observation archive, with new ids only, gets a new
  * research object. The previous object stays.
@@ -24,15 +26,19 @@ import {
 } from '@/lib/historical/props-observation-archive';
 import {
   PROPS_RESEARCH_SCHEMA,
+  PROPS_RESEARCH_SCHEMA_V1,
+  PROPS_RESEARCH_SCHEMAS_READABLE,
+  type PropsResearchSchema,
   type ResearchArtifact,
   researchChecksum,
   researchLineText,
 } from '@/lib/historical/props-research';
 
-export const PROPS_RESEARCH_PREFIX = 'historical-props/schema=props-research.v1';
+export const PROPS_RESEARCH_PREFIX = `historical-props/schema=${PROPS_RESEARCH_SCHEMA}`;
+export const PROPS_RESEARCH_PREFIX_V1 = `historical-props/schema=${PROPS_RESEARCH_SCHEMA_V1}`;
 
 export type ResearchPointer = {
-  schema: typeof PROPS_RESEARCH_SCHEMA;
+  schema: PropsResearchSchema;
   gameId: string;
   objectKey: string;
   objectSha256: string;
@@ -40,6 +46,9 @@ export type ResearchPointer = {
   sourceObservationChecksum: string | null;
   provenance?: ResearchArtifact['provenance'];
   sourceCoverage?: ResearchArtifact['sourceCoverage'];
+  marketIdentity?: ResearchArtifact['marketIdentity'];
+  canonicalMainSelection?: ResearchArtifact['canonicalMainSelection'];
+  canonicalMainSelectionReason?: ResearchArtifact['canonicalMainSelectionReason'];
   closingCount: number;
   firstSeenCount: number;
   closingChecksum: string;
@@ -48,18 +57,33 @@ export type ResearchPointer = {
   origin: ResearchArtifact['origin'];
 };
 
-export function researchObjectKey(gameId: string, checksum: string): string {
-  if (!/^[0-9]+$/.test(gameId)) throw new PropsArchiveError('not_covered', 'research game id is invalid');
-  return `${PROPS_RESEARCH_PREFIX}/game=${gameId}/objects/${checksum}.json.gz`;
+function isReadableResearchSchema(schema: string): schema is PropsResearchSchema {
+  return (PROPS_RESEARCH_SCHEMAS_READABLE as readonly string[]).includes(schema);
 }
 
-export function researchPointerKey(gameId: string): string {
+export function researchPrefix(schema: PropsResearchSchema = PROPS_RESEARCH_SCHEMA): string {
+  return `historical-props/schema=${schema}`;
+}
+
+export function researchObjectKey(gameId: string, checksum: string, schema: PropsResearchSchema = PROPS_RESEARCH_SCHEMA): string {
   if (!/^[0-9]+$/.test(gameId)) throw new PropsArchiveError('not_covered', 'research game id is invalid');
-  return `${PROPS_RESEARCH_PREFIX}/game=${gameId}/published.json`;
+  return `${researchPrefix(schema)}/game=${gameId}/objects/${checksum}.json.gz`;
+}
+
+export function researchPointerKey(gameId: string, schema: PropsResearchSchema = PROPS_RESEARCH_SCHEMA): string {
+  if (!/^[0-9]+$/.test(gameId)) throw new PropsArchiveError('not_covered', 'research game id is invalid');
+  return `${researchPrefix(schema)}/game=${gameId}/published.json`;
+}
+
+/** Prefer current write schema, then legacy published pointers. */
+export function researchPointerCandidates(gameId: string): string[] {
+  return PROPS_RESEARCH_SCHEMAS_READABLE.map((schema) => researchPointerKey(gameId, schema));
 }
 
 export function encodeResearchArtifact(artifact: ResearchArtifact): { body: Buffer; sha256: string; logicalBytes: number } {
-  if (artifact.schema !== PROPS_RESEARCH_SCHEMA) throw new PropsArchiveError('unsupported_schema', 'research schema is unsupported');
+  if (artifact.schema !== PROPS_RESEARCH_SCHEMA && artifact.schema !== PROPS_RESEARCH_SCHEMA_V1) {
+    throw new PropsArchiveError('unsupported_schema', 'research schema is unsupported');
+  }
   if (artifact.closing.length !== artifact.closingCount || artifact.firstSeen.length !== artifact.firstSeenCount) {
     throw new PropsArchiveError('incomplete', 'research counts do not match the rows');
   }
@@ -82,7 +106,7 @@ async function decodeResearch(body: Buffer, expectedSha256: string): Promise<Res
   } catch {
     throw new PropsArchiveError('corrupt', 'research object is not json');
   }
-  if (artifact.schema !== PROPS_RESEARCH_SCHEMA) throw new PropsArchiveError('unsupported_schema', 'research schema is unsupported');
+  if (!isReadableResearchSchema(artifact.schema)) throw new PropsArchiveError('unsupported_schema', 'research schema is unsupported');
   const provenance = artifact.provenance ?? 'verified_observations';
   if (provenance === 'relational_copy') {
     if (artifact.sourceObjectSha256 || artifact.sourceObservationChecksum) {
@@ -101,8 +125,11 @@ export async function publishResearchArtifact(
   store: PropsObjectStore,
   artifact: ResearchArtifact
 ): Promise<{ status: 'created' | 'idempotent' | 'revised'; requests: number; compressedBytes: number; logicalBytes: number }> {
+  if (artifact.schema !== PROPS_RESEARCH_SCHEMA) {
+    throw new PropsArchiveError('unsupported_schema', 'new research publications must use props-research.v2');
+  }
   const encoded = encodeResearchArtifact(artifact);
-  const key = researchObjectKey(artifact.gameId, encoded.sha256);
+  const key = researchObjectKey(artifact.gameId, encoded.sha256, PROPS_RESEARCH_SCHEMA);
   let requests = 1;
   const put = await store.putIfAbsent(key, encoded.body, 'application/gzip');
   if (put === 'exists') {
@@ -121,6 +148,9 @@ export async function publishResearchArtifact(
     sourceObservationChecksum: artifact.sourceObservationChecksum,
     provenance: artifact.provenance,
     sourceCoverage: artifact.sourceCoverage,
+    marketIdentity: artifact.marketIdentity,
+    canonicalMainSelection: artifact.canonicalMainSelection,
+    canonicalMainSelectionReason: artifact.canonicalMainSelectionReason,
     closingCount: artifact.closingCount,
     firstSeenCount: artifact.firstSeenCount,
     closingChecksum: artifact.closingChecksum,
@@ -129,7 +159,7 @@ export async function publishResearchArtifact(
     origin: artifact.origin,
   };
   const pointerBody = Buffer.from(`${JSON.stringify(pointer)}\n`, 'utf8');
-  const pointerKey = researchPointerKey(artifact.gameId);
+  const pointerKey = researchPointerKey(artifact.gameId, PROPS_RESEARCH_SCHEMA);
   requests += 1;
   const current = await store.get(pointerKey, PROPS_ARCHIVE_MAX_POINTER_BYTES);
   if (!current) {
@@ -166,14 +196,27 @@ export async function readResearchArtifact(
   store: PropsObjectStore,
   gameId: string
 ): Promise<{ artifact: ResearchArtifact; requests: number; bytes: number }> {
-  let requests = 1;
+  let requests = 0;
   let bytes = 0;
-  const pointerObject = await store.get(researchPointerKey(gameId), PROPS_ARCHIVE_MAX_POINTER_BYTES);
+  let pointerObject: { body: Buffer; etag: string } | null = null;
+  let pointerKey = '';
+  for (const candidate of researchPointerCandidates(gameId)) {
+    requests += 1;
+    const found = await store.get(candidate, PROPS_ARCHIVE_MAX_POINTER_BYTES);
+    if (found) {
+      pointerObject = found;
+      pointerKey = candidate;
+      break;
+    }
+  }
   if (!pointerObject) throw new PropsArchiveError('missing', 'no published research archive for this game');
   bytes += pointerObject.body.length;
   const pointer = JSON.parse(pointerObject.body.toString('utf8')) as ResearchPointer;
-  if (pointer.schema !== PROPS_RESEARCH_SCHEMA) throw new PropsArchiveError('unsupported_schema', 'research pointer schema is unsupported');
+  if (!isReadableResearchSchema(pointer.schema)) throw new PropsArchiveError('unsupported_schema', 'research pointer schema is unsupported');
   if (pointer.gameId !== gameId) throw new PropsArchiveError('corrupt', 'research pointer names another game');
+  if (researchPointerKey(gameId, pointer.schema) !== pointerKey) {
+    throw new PropsArchiveError('corrupt', 'research pointer schema does not match its object prefix');
+  }
   const provenance = pointer.provenance ?? (pointer.origin === 'preserved' ? 'relational_copy' : 'verified_observations');
   if (provenance === 'relational_copy' && (pointer.sourceObjectSha256 || pointer.sourceObservationChecksum)) {
     throw new PropsArchiveError('incomplete', 'a relational copy must not invent observation provenance');
@@ -186,6 +229,7 @@ export async function readResearchArtifact(
   if (!object) throw new PropsArchiveError('incomplete', 'the published research object is missing');
   bytes += object.body.length;
   const artifact = await decodeResearch(object.body, pointer.objectSha256);
+  if (artifact.schema !== pointer.schema) throw new PropsArchiveError('corrupt', 'research artifact schema does not match its pointer');
   if (artifact.closingCount !== pointer.closingCount || artifact.firstSeenCount !== pointer.firstSeenCount) {
     throw new PropsArchiveError('incomplete', 'research counts do not match the pointer');
   }

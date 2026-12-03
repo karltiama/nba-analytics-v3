@@ -10,7 +10,7 @@ export const POINTER_DISCOVERY_MAX_KEYS = 1;
 
 export type PointerDiscovery = 'present' | 'missing' | 'denied';
 
-const POINTER_KEY = /^historical-props\/schema=props-(?:source-restoration|observations|research|publication-owner)\.v1\/game=[0-9]+\/published\.json$/;
+const POINTER_KEY = /^historical-props\/schema=props-(?:source-restoration\.v1|observations\.v1|research\.v(?:1|2)|publication-owner\.v1)\/game=[0-9]+\/published\.json$/;
 
 export function isHistoricalPointerKey(key: string): boolean {
   return POINTER_KEY.test(key);

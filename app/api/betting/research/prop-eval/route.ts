@@ -133,7 +133,7 @@ export async function GET(request: NextRequest) {
           const page = scored.rows.slice(offset, offset + limit);
           return NextResponse.json({
             rows: page,
-            meta: { totalMatching: scored.rows.length, limit, offset, sampleComplete: scored.sampleComplete, scored: scored.scored, excluded: scored.excluded, source: 'props-research.v1', dateRange: { min: null, max: null } },
+            meta: { totalMatching: scored.rows.length, limit, offset, sampleComplete: scored.sampleComplete, scored: scored.scored, excluded: scored.excluded, source: research.artifact.schema, dateRange: { min: null, max: null } },
           });
         }
         if (population !== 'restoration') {

@@ -55,6 +55,8 @@ resource "aws_iam_role_policy" "vercel_historical_read" {
           "arn:aws:s3:::${var.nba_data_bucket_name}/historical-props/schema=props-observations.v1/game=*/published.json",
           "arn:aws:s3:::${var.nba_data_bucket_name}/historical-props/schema=props-research.v1/game=*/objects/*",
           "arn:aws:s3:::${var.nba_data_bucket_name}/historical-props/schema=props-research.v1/game=*/published.json",
+          "arn:aws:s3:::${var.nba_data_bucket_name}/historical-props/schema=props-research.v2/game=*/objects/*",
+          "arn:aws:s3:::${var.nba_data_bucket_name}/historical-props/schema=props-research.v2/game=*/published.json",
         ]
       },
       {
@@ -67,6 +69,7 @@ resource "aws_iam_role_policy" "vercel_historical_read" {
             "s3:prefix" = [
               "historical-props/schema=props-source-restoration.v1/game=*/published.json",
               "historical-props/schema=props-research.v1/game=*/published.json",
+              "historical-props/schema=props-research.v2/game=*/published.json",
             ]
           }
           NumericLessThanEquals = { "s3:max-keys" = "1" }

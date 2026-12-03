@@ -1,19 +1,33 @@
 /**
  * Closing and first-seen rows from a verified observation archive.
- * The filters and clock match MATERIALIZE_CLOSING_LINES_OBSERVED_SQL and
- * MATERIALIZE_FIRST_SEEN_LINES_SQL. Alternate lines of one side compete.
- * The latest pre-tip pull wins. That is not the movement main line.
- * A tie on decision time and pull id stays unresolved. Observation id is not a closing rule.
- * preserveResearchRows copies an existing materialized row and does not sort it again.
  *
+ * props-research.v1 grouped by player|sportsbook|propType|side without line value.
+ * Same-side alternate thresholds at one RESPONSE_RECEIVED/pull therefore collided.
+ *
+ * props-research.v2 groups by fixed exact decimal threshold. Each threshold is its
+ * own research market. Canonical main-market selection is unavailable unless the
+ * provider certifies a main designation; BDL raw_json does not.
+ *
+ * Milestones stay out of research eligibility. Identical repeats at the same
+ * instant/pull/threshold/price collapse before first-seen and closing selection.
+ * Distinct prices for the same exact observation identity stay unresolved.
+ *
+ * preserveResearchRows copies an existing materialized row and does not sort again.
  * raw_json is not here. This artifact restores research rows, not provider bodies.
  */
 
 import { createHash } from 'node:crypto';
 import type { PropsObservationV1 } from '@/lib/historical/props-observation';
 
-export const PROPS_RESEARCH_SCHEMA = 'props-research.v1' as const;
-export const PROPS_RESEARCH_MATERIALIZER = 'props-research-materializer.v1' as const;
+/** Previously published research. Do not write new artifacts under this schema. */
+export const PROPS_RESEARCH_SCHEMA_V1 = 'props-research.v1' as const;
+/** Current write schema: fixed-threshold research identity. */
+export const PROPS_RESEARCH_SCHEMA = 'props-research.v2' as const;
+export const PROPS_RESEARCH_SCHEMAS_READABLE = [PROPS_RESEARCH_SCHEMA, PROPS_RESEARCH_SCHEMA_V1] as const;
+export type PropsResearchSchema = (typeof PROPS_RESEARCH_SCHEMAS_READABLE)[number];
+
+export const PROPS_RESEARCH_MATERIALIZER_V1 = 'props-research-materializer.v1' as const;
+export const PROPS_RESEARCH_MATERIALIZER = 'props-research-materializer.v2' as const;
 
 export type ResearchGame = {
   gameId: string;
@@ -46,10 +60,17 @@ export type ResearchOrigin = 'derived' | 'preserved';
 export type ResearchProvenance = 'verified_observations' | 'relational_copy';
 export type ResearchSourceCoverage = 'verified' | 'unavailable';
 export type ResearchCompleteness = 'complete' | 'empty' | 'ambiguous';
+/** How research markets are identified in this artifact. */
+export type ResearchMarketIdentity = 'side_only' | 'fixed_threshold';
+/**
+ * Provider-certified canonical main selection.
+ * unavailable: source does not certify a main line; do not invent one.
+ */
+export type CanonicalMainSelection = 'unavailable' | 'provider_certified';
 
 export type ResearchArtifact = {
-  schema: typeof PROPS_RESEARCH_SCHEMA;
-  materializer: typeof PROPS_RESEARCH_MATERIALIZER;
+  schema: PropsResearchSchema;
+  materializer: typeof PROPS_RESEARCH_MATERIALIZER | typeof PROPS_RESEARCH_MATERIALIZER_V1;
   gameId: string;
   season: string;
   gameStartTime: string;
@@ -58,6 +79,11 @@ export type ResearchArtifact = {
   sourceObservationChecksum: string | null;
   provenance: ResearchProvenance;
   sourceCoverage: ResearchSourceCoverage;
+  /** Fixed-threshold grouping (v2). Absent on legacy v1 artifacts. */
+  marketIdentity?: ResearchMarketIdentity;
+  /** Explicit canonical main status. Absent on legacy v1. */
+  canonicalMainSelection?: CanonicalMainSelection;
+  canonicalMainSelectionReason?: string | null;
   closingCount: number;
   firstSeenCount: number;
   closingChecksum: string;
@@ -106,6 +132,27 @@ export function researchChecksum(rows: ResearchLine[]): string {
   return createHash('sha256').update(`${sorted.map(researchLineText).join('\n')}\n`, 'utf8').digest('hex');
 }
 
+/** Exact threshold string from the source observation. Do not float-normalize. */
+export function researchThresholdKey(lineValue: string): string {
+  return lineValue;
+}
+
+export function researchMarketKey(row: {
+  playerId: number | string;
+  sportsbook: string | null;
+  propType: string | null;
+  side: string | null;
+  lineValue: string | null;
+}): string {
+  return [
+    String(row.playerId),
+    row.sportsbook ?? '',
+    row.propType ?? '',
+    row.side ?? '',
+    researchThresholdKey(row.lineValue ?? ''),
+  ].join('|');
+}
+
 /** The CASE in the observed closing and first-seen statements. */
 export function researchInstant(row: PropsObservationV1): { at: string; clock: ResearchLine['clock'] } | null {
   if (row.observationClock === 'RESPONSE_RECEIVED') {
@@ -142,16 +189,42 @@ function pullCompare(a: string | null, b: string | null, direction: 'asc' | 'des
   return direction === 'asc' ? cmp : -cmp;
 }
 
+function priceKey(row: PropsObservationV1): string {
+  return [
+    row.oddsAmerican == null ? '' : String(row.oddsAmerican),
+    row.oddsDecimal ?? '',
+    row.impliedProbability ?? '',
+  ].join('|');
+}
+
+/**
+ * Collapse byte-identical threshold observations at the same acquisition instant
+ * and pull. Distinct prices for the same market identity remain conflicts.
+ */
+function collapseIdentical(
+  rows: Array<{ row: PropsObservationV1; at: string; clock: ResearchLine['clock'] }>
+): Array<{ row: PropsObservationV1; at: string; clock: ResearchLine['clock'] }> {
+  const best = new Map<string, { row: PropsObservationV1; at: string; clock: ResearchLine['clock'] }>();
+  for (const item of rows) {
+    const key = [item.at, item.row.pullRunId ?? '', priceKey(item.row)].join('|');
+    const existing = best.get(key);
+    if (!existing || item.row.id.localeCompare(existing.row.id) < 0) best.set(key, item);
+  }
+  return [...best.values()];
+}
+
 function decide(
   rows: Array<{ row: PropsObservationV1; at: string; clock: ResearchLine['clock'] }>,
   direction: 'asc' | 'desc'
 ): { row: PropsObservationV1; at: string; clock: ResearchLine['clock'] } | null {
-  const ordered = [...rows].sort((a, b) => {
+  const collapsed = collapseIdentical(rows);
+  const ordered = [...collapsed].sort((a, b) => {
     const time = direction === 'asc' ? a.at.localeCompare(b.at) : b.at.localeCompare(a.at);
     if (time !== 0) return time;
     return pullCompare(a.row.pullRunId, b.row.pullRunId, direction);
   });
-  const winner = ordered[0]!;
+  const winner = ordered[0];
+  if (!winner) return null;
   const tied = ordered.filter((item) => item.at === winner.at && pullCompare(item.row.pullRunId, winner.row.pullRunId, 'asc') === 0);
   if (tied.length !== 1) return null;
   return winner;
@@ -186,14 +259,18 @@ export function materializeResearch(input: {
   sourceObjectSha256: string;
   sourceObservationChecksum: string;
 }): ResearchMaterialization {
-  if (input.game.status !== 'Final') return { status: 'ineligible', reason: 'not_final' };
-  if (Number.isNaN(Date.parse(input.game.startTime))) return { status: 'ineligible', reason: 'missing_start' };
+  if (input.game.status !== 'Final') {
+    return { status: 'ineligible', reason: 'not_final' };
+  }
+  if (Number.isNaN(Date.parse(input.game.startTime))) {
+    return { status: 'ineligible', reason: 'missing_start' };
+  }
   const tipMs = Date.parse(input.game.startTime);
   const groups = new Map<string, Array<{ row: PropsObservationV1; at: string; clock: ResearchLine['clock'] }>>();
   for (const row of input.observations) {
     const instant = eligible(row, input.game, tipMs);
     if (!instant) continue;
-    const key = [String(row.playerId), row.sportsbook ?? '', row.propType ?? '', row.side ?? ''].join('|');
+    const key = researchMarketKey(row);
     const list = groups.get(key) ?? [];
     list.push({ row, ...instant });
     groups.set(key, list);
@@ -223,6 +300,9 @@ export function materializeResearch(input: {
     sourceObservationChecksum: input.sourceObservationChecksum,
     provenance: 'verified_observations',
     sourceCoverage: 'verified',
+    marketIdentity: 'fixed_threshold',
+    canonicalMainSelection: 'unavailable',
+    canonicalMainSelectionReason: 'provider_does_not_certify_main_line',
     closingCount: closing.length,
     firstSeenCount: firstSeen.length,
     closingChecksum: researchChecksum(closing),
@@ -259,6 +339,9 @@ export function preserveResearchRows(input: {
     sourceObservationChecksum: null,
     provenance: 'relational_copy',
     sourceCoverage: 'unavailable',
+    marketIdentity: 'fixed_threshold',
+    canonicalMainSelection: 'unavailable',
+    canonicalMainSelectionReason: 'provider_does_not_certify_main_line',
     closingCount: input.closing.length,
     firstSeenCount: input.firstSeen.length,
     closingChecksum: researchChecksum(input.closing),

@@ -123,8 +123,9 @@ describe('one historical configuration', () => {
       pullRunId: '10',
       coverage: 'archived',
       archiveKey: 'pull-10',
-      observedAt: '2026-12-15T18:00:00.000Z',
-      controllerEnqueuedAt: '2026-12-15T17:00:00.000Z',
+      universe: 'closing',
+      observedAt: '2026-12-15T22:48:00.000Z',
+      controllerEnqueuedAt: '2026-12-15T22:47:00.000Z',
       observationClock: 'RESPONSE_RECEIVED',
       rows: [{
         playerId: 17,
@@ -158,7 +159,7 @@ describe('one historical configuration', () => {
     });
     expect(finalized.sourceTable).toBe('s3.props_research');
     expect(finalized.rows[0]?.lineValue).toBe(22.5);
-    expect(finalized.rows[0]?.snapshotAt).toBe('2026-12-15T18:00:00.000Z');
+    expect(finalized.rows[0]?.snapshotAt).toBe('2026-12-15T22:48:00.000Z');
   });
 });
 
