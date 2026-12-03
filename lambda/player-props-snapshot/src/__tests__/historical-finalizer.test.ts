@@ -14,7 +14,14 @@ import {
   PLAYER_PROP_SNAPSHOT_SOURCE,
   type PlayerPropArchiveRow,
 } from '../player-prop-snapshot-archive';
-import { assertProductionFinalizerEnv, executeHistoricalFinalizer, handler, runHistoricalFinalizer } from '../historical-finalizer';
+import {
+  assertProductionFinalizerEnv,
+  executeHistoricalFinalizer,
+  finalizerConnectionSupportsSessionLocks,
+  handler,
+  parseFinalizerEvent,
+  runHistoricalFinalizer,
+} from '../historical-finalizer';
 
 const GAME: ResearchGame = { gameId: '930001', season: '2026', startTime: '2026-12-15T23:00:00.000Z', status: 'Final' };
 
@@ -62,6 +69,14 @@ describe('historical finalizer entry', () => {
       ...env,
       SUPABASE_DB_URL: 'postgresql://court_context_ingestion.projectref@127.0.0.1:5432/postgres',
     })).toThrow(/read role/);
+    expect(finalizerConnectionSupportsSessionLocks('postgresql://court_context_finalizer_read@127.0.0.1:5432/postgres')).toBe(true);
+    expect(finalizerConnectionSupportsSessionLocks('postgresql://court_context_finalizer_read.projectref@host:6543/postgres')).toBe(false);
+    expect(() => assertProductionFinalizerEnv({
+      ...env,
+      SUPABASE_DB_URL: 'postgresql://court_context_finalizer_read.projectref@host:6543/postgres',
+    })).toThrow(/session-mode/);
+    expect(parseFinalizerEvent({ connectivityProbe: true })).toEqual({ connectivityProbe: true });
+    expect(parseFinalizerEvent({ connectivityProbe: true, gameId: '21718234' })).toMatchObject({ error: expect.stringMatching(/connectivity probe/) });
   });
 
   it('stays disabled for a handler invocation and an unset dry run', async () => {

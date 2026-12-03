@@ -32,10 +32,16 @@ export type FinalizerGameResult = {
   reason: string;
 };
 
-export function parseFinalizerEvent(event: unknown): { gameId?: string; mode: FinalizerMode } | { error: string } {
+export function parseFinalizerEvent(
+  event: unknown
+): { gameId?: string; mode: FinalizerMode; connectivityProbe?: false } | { connectivityProbe: true } | { error: string } {
   if (event == null) return { mode: 'daily' };
   if (typeof event !== 'object') return { error: 'finalizer event is invalid' };
-  const body = event as { gameId?: unknown; mode?: unknown };
+  const body = event as { gameId?: unknown; mode?: unknown; connectivityProbe?: unknown };
+  if (body.connectivityProbe === true) {
+    if (body.gameId != null || body.mode != null) return { error: 'connectivity probe does not take game id or scan mode' };
+    return { connectivityProbe: true };
+  }
   let gameId: string | undefined;
   if (body.gameId != null && body.gameId !== '') {
     if (typeof body.gameId !== 'string' || !/^[0-9]+$/.test(body.gameId)) return { error: 'game id is invalid' };
@@ -94,6 +100,27 @@ export function finalizerDatabaseUserIsReadRole(username: string): boolean {
   return username === 'court_context_finalizer_read' || /^court_context_finalizer_read\.[a-z0-9]+$/.test(username);
 }
 
+/**
+ * Advisory locks must survive across statements on one backend session.
+ * Supabase transaction pooling (port 6543) does not provide that affinity.
+ */
+export function finalizerConnectionSupportsSessionLocks(connectionString: string): boolean {
+  try {
+    const port = Number(new URL(connectionString).port || 5432);
+    return Number.isFinite(port) && port !== 6543;
+  } catch {
+    return false;
+  }
+}
+
+export type FinalizerDbStage =
+  | 'connect'
+  | 'authenticate'
+  | 'session_init'
+  | 'lock_acquire'
+  | 'candidate_query'
+  | 'cleanup';
+
 export function assertProductionFinalizerEnv(env: NodeJS.ProcessEnv = process.env): { connectionString: string; bucket: string } {
   if (finalizerTarget(env) !== 'production') throw new Error('production finalizer execution is not authorized');
   if (env.HISTORICAL_FINALIZER_ENDPOINT) throw new Error('production finalizer refuses a custom endpoint');
@@ -109,10 +136,28 @@ export function assertProductionFinalizerEnv(env: NodeJS.ProcessEnv = process.en
   if (!finalizerDatabaseUserIsReadRole(databaseUser)) {
     throw new Error('production finalizer database identity is not the read role');
   }
+  if (!finalizerConnectionSupportsSessionLocks(connectionString)) {
+    throw new Error('production finalizer requires a session-mode database endpoint for advisory locks');
+  }
   if (/supabase|amazonaws|pooler/i.test(env.HISTORICAL_FINALIZER_ENDPOINT ?? '')) {
     throw new Error('production finalizer refuses a custom endpoint');
   }
   return { connectionString, bucket: PRODUCTION_FINALIZER_BUCKET };
+}
+
+function productionFinalizerClient(connectionString: string): pg.Client {
+  return new pg.Client({
+    connectionString,
+    connectionTimeoutMillis: 15_000,
+    ssl: connectionString.includes('supabase.co') || connectionString.includes('pooler.supabase.com')
+      ? { rejectUnauthorized: false }
+      : undefined,
+  });
+}
+
+function dbStageError(stage: FinalizerDbStage, err: unknown): Error {
+  const message = err instanceof Error ? err.message : String(err);
+  return new Error(`finalizer database failed at ${stage}: ${message}`);
 }
 
 export async function executeHistoricalFinalizer(input: {
@@ -405,13 +450,19 @@ async function pullsFromRuns(
   return pulls;
 }
 
-export async function handler(event?: unknown): Promise<{ status: string; processed: number; reason?: string; results?: FinalizerGameResult[] }> {
+export async function handler(event?: unknown): Promise<{ status: string; processed: number; reason?: string; results?: FinalizerGameResult[]; stages?: FinalizerDbStage[] }> {
   const target = finalizerTarget();
   if (target === 'disabled') return { status: 'disabled', processed: 0 };
   if (target === 'refused') return { status: 'refused', processed: 0, reason: 'production finalizer execution is not authorized' };
   const parsed = parseFinalizerEvent(event);
   if ('error' in parsed) return { status: 'refused', processed: 0, reason: parsed.error };
-  if (target === 'production') return runProductionFinalizer(parsed);
+  if (target === 'production') {
+    if ('connectivityProbe' in parsed && parsed.connectivityProbe) return runProductionConnectivityProbe();
+    return runProductionFinalizer(parsed);
+  }
+  if ('connectivityProbe' in parsed && parsed.connectivityProbe) {
+    return { status: 'refused', processed: 0, reason: 'connectivity probe is production-only' };
+  }
   const envFile = process.env.COURT_CONTEXT_STORAGE_IT_ENV
     ?? path.join(homedir(), 'Library/Application Support/court-context-storage-it/storage-it.env');
   const config = isolatedFinalizerConfig(envFile);
@@ -422,6 +473,7 @@ export async function handler(event?: unknown): Promise<{ status: string; proces
     user: config.user,
     password: config.password,
     ssl: false,
+    connectionTimeoutMillis: 15_000,
   });
   const s3 = new S3Client({
     region: 'us-east-1',
@@ -434,7 +486,8 @@ export async function handler(event?: unknown): Promise<{ status: string; proces
     const archiveStore = s3ArchiveStore(s3, config.bucket);
     const objects = s3PropsObjectStore(s3, config.bucket);
     const maxGames = Number(process.env.HISTORICAL_FINALIZER_MAX_GAMES ?? '1');
-    return executeHistoricalFinalizer({
+    // Await before finally so db.end() cannot close the session mid-flight.
+    return await executeHistoricalFinalizer({
       query: db,
       archiveStore,
       observationStore: objects,
@@ -448,21 +501,95 @@ export async function handler(event?: unknown): Promise<{ status: string; proces
   }
 }
 
+async function runProductionConnectivityProbe(): Promise<{ status: string; processed: number; reason?: string; stages?: FinalizerDbStage[] }> {
+  const config = assertProductionFinalizerEnv();
+  const stages: FinalizerDbStage[] = [];
+  const db = productionFinalizerClient(config.connectionString);
+  try {
+    stages.push('connect');
+    try {
+      await db.connect();
+    } catch (err) {
+      throw dbStageError('connect', err);
+    }
+    stages.push('authenticate');
+    let currentUser = '';
+    try {
+      const who = await db.query<{ current_user: string }>('SELECT current_user');
+      currentUser = String(who.rows[0]?.current_user ?? '');
+    } catch (err) {
+      throw dbStageError('authenticate', err);
+    }
+    if (!finalizerDatabaseUserIsReadRole(currentUser)) {
+      throw new Error('finalizer database failed at authenticate: unexpected database role');
+    }
+    stages.push('session_init');
+    try {
+      await db.query('SELECT 1');
+    } catch (err) {
+      throw dbStageError('session_init', err);
+    }
+    stages.push('lock_acquire');
+    try {
+      const locked = await db.query<{ locked: boolean }>('SELECT pg_try_advisory_lock($1::int) AS locked', [LOCK_KEY]);
+      if (locked.rows[0]?.locked !== true) throw new Error('advisory lock was not acquired');
+      await db.query('SELECT pg_advisory_unlock($1::int)', [LOCK_KEY]);
+    } catch (err) {
+      throw dbStageError('lock_acquire', err);
+    }
+    stages.push('candidate_query');
+    try {
+      await db.query(
+        `SELECT game_id::text
+           FROM analytics.games
+          WHERE game_id = $1
+          LIMIT 1`,
+        ['21718234'],
+      );
+      await db.query(
+        `SELECT pull_run_id::text
+           FROM raw.player_prop_game_runs
+          WHERE game_id = $1
+          LIMIT 1`,
+        ['21718234'],
+      );
+    } catch (err) {
+      throw dbStageError('candidate_query', err);
+    }
+    stages.push('cleanup');
+    return { status: 'connectivity_ok', processed: 0, stages };
+  } finally {
+    try {
+      await db.end();
+    } catch (err) {
+      throw dbStageError('cleanup', err);
+    }
+  }
+}
+
 async function runProductionFinalizer(parsed: { gameId?: string; mode: FinalizerMode }): Promise<{ status: string; processed: number; reason?: string; results?: FinalizerGameResult[] }> {
   const config = assertProductionFinalizerEnv();
-  const db = new pg.Client({
-    connectionString: config.connectionString,
-    ssl: config.connectionString.includes('supabase.co') || config.connectionString.includes('pooler.supabase.com')
-      ? { rejectUnauthorized: false }
-      : undefined,
-  });
+  const db = productionFinalizerClient(config.connectionString);
   const s3 = new S3Client({ region: 'us-east-1' });
-  await db.connect();
   try {
+    try {
+      await db.connect();
+    } catch (err) {
+      throw dbStageError('connect', err);
+    }
+    try {
+      const who = await db.query<{ current_user: string }>('SELECT current_user');
+      if (!finalizerDatabaseUserIsReadRole(String(who.rows[0]?.current_user ?? ''))) {
+        throw new Error('unexpected database role');
+      }
+    } catch (err) {
+      throw dbStageError('authenticate', err);
+    }
     const archiveStore = s3ArchiveStore(s3, config.bucket);
     const objects = productionPropsObjectStore(s3, config.bucket);
     const maxGames = Number(process.env.HISTORICAL_FINALIZER_MAX_GAMES ?? '1');
-    return executeHistoricalFinalizer({
+    // Await before finally so db.end() cannot close the session mid-flight.
+    return await executeHistoricalFinalizer({
       query: db,
       archiveStore,
       observationStore: objects,
@@ -472,7 +599,11 @@ async function runProductionFinalizer(parsed: { gameId?: string; mode: Finalizer
       mode: parsed.mode,
     });
   } finally {
-    await db.end();
+    try {
+      await db.end();
+    } catch (err) {
+      throw dbStageError('cleanup', err);
+    }
   }
 }
 
