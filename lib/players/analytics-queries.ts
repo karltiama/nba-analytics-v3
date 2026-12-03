@@ -40,15 +40,28 @@ export async function resolveAnalyticsPlayerId(playerId: string): Promise<string
   if (nbaMapped.length === 1) return String(nbaMapped[0]!.player_id);
   if (nbaMapped.length > 1) return null;
 
-  const mapped = await query<{ provider_id: string }>(
-    `SELECT DISTINCT provider_id::text AS provider_id
-     FROM provider_id_map
-     WHERE entity_type = 'player'
-       AND provider = 'balldontlie'
-       AND internal_id = $1`,
-    [trimmed]
-  );
-  if (mapped.length === 1) return String(mapped[0]!.provider_id);
+  // Optional legacy bridge. Restricted website roles may lack SELECT → treat as unresolved.
+  try {
+    const mapped = await query<{ provider_id: string }>(
+      `SELECT DISTINCT provider_id::text AS provider_id
+       FROM provider_id_map
+       WHERE entity_type = 'player'
+         AND provider = 'balldontlie'
+         AND internal_id = $1`,
+      [trimmed]
+    );
+    if (mapped.length === 1) return String(mapped[0]!.provider_id);
+    if (mapped.length > 1) return null;
+  } catch (error) {
+    const code =
+      error && typeof error === 'object' && 'code' in error
+        ? String((error as { code?: unknown }).code ?? '')
+        : '';
+    const message = error instanceof Error ? error.message : String(error);
+    const permissionDenied =
+      code === '42501' || /permission denied/i.test(message) || /does not exist/i.test(message);
+    if (!permissionDenied) throw error;
+  }
   return null;
 }
 
