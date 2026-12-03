@@ -60,7 +60,7 @@ export interface PropEvFields {
   sigmaSummary: string | null;
 }
 
-const EMPTY: PropEvFields = {
+export const EMPTY_PROP_EV_FIELDS: PropEvFields = {
   modelProbability: null,
   ev: null,
   projection: null,
@@ -183,18 +183,18 @@ export function computePropEvFields(
   selectedTrack: EvTrack
 ): PropEvFields {
   if (!modelInputs || !isOverUnderRow(row)) {
-    return { ...EMPTY, calibrationVersion: getCalibrationVersion() };
+    return { ...EMPTY_PROP_EV_FIELDS, calibrationVersion: getCalibrationVersion() };
   }
 
   const lineNum = row.line_value != null ? Number(row.line_value) : NaN;
   if (!Number.isFinite(lineNum)) {
-    return { ...EMPTY, calibrationVersion: getCalibrationVersion() };
+    return { ...EMPTY_PROP_EV_FIELDS, calibrationVersion: getCalibrationVersion() };
   }
 
   const stats = getStatsForPropType(modelInputs, row.prop_type ?? '');
   const decimalOdds = decimalOddsFromRow(row);
   if (!stats || decimalOdds == null) {
-    return { ...EMPTY, calibrationVersion: getCalibrationVersion() };
+    return { ...EMPTY_PROP_EV_FIELDS, calibrationVersion: getCalibrationVersion() };
   }
 
   const marketProb = clamp01(1 / decimalOdds);
@@ -215,7 +215,7 @@ export function computePropEvFields(
   const pSideRawBaseline = isUnder ? 1 - pOverBase : pOverBase;
   const pBase = anchorToMarket(clamp01(pSideRawBaseline), marketProb, decimalOdds);
   if (!Number.isFinite(pBase)) {
-    return { ...EMPTY, calibrationVersion: calVer };
+    return { ...EMPTY_PROP_EV_FIELDS, calibrationVersion: calVer };
   }
 
   let modelProbability: number | null = pBase;
