@@ -18,6 +18,8 @@ locals {
     "scoreboard",
     "game_status_sync",
     "player_props",
+    # R6A.1A: bounded odds collector; 15m schedule; 819200-byte reservation.
+    "odds",
   ])
   family_schedule_enabled = {
     nightly          = var.live_ingestion_enabled && var.nightly_execution_enabled
