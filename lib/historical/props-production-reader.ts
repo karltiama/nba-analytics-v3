@@ -94,8 +94,15 @@ function restorationKey(key: string): boolean {
   return /^historical-props\/schema=props-source-restoration\.v1\/game=[0-9]+\/(?:objects\/[0-9a-f]{64}\.json\.gz|published\.json|provenance\.json)$/.test(key);
 }
 
+/** Exact-object allowlist for the production historical reader (research.v2 write schema + v1 reads). */
+export function isProductionHistoricalObjectKey(key: string): boolean {
+  return /^historical-props\/schema=props-(?:source-restoration\.v1|observations\.v1|research\.v(?:1|2))\/game=[0-9]+\/(?:objects\/[0-9a-f]{64}\.json\.gz|published\.json|provenance\.json)$/.test(
+    key
+  );
+}
+
 function historicalKey(key: string): boolean {
-  return /^historical-props\/schema=props-(?:source-restoration|observations|research)\.v1\/game=[0-9]+\/(?:objects\/[0-9a-f]{64}\.json\.gz|published\.json|provenance\.json)$/.test(key);
+  return isProductionHistoricalObjectKey(key);
 }
 
 export function productionReadStore(client: S3Client, allowed: (key: string) => boolean = restorationKey): PropsObjectStore {

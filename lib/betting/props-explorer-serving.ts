@@ -738,14 +738,28 @@ export async function getPlayerPropsForExplorer(
     const contextNow = input.now ?? new Date();
     const contextToday = input.todayEt ?? etCalendarDate(contextNow);
     const currentRequest = liveCurrentRequest(input, contextToday);
-    if (!input.restorationStore) {
+    // Live ET dates without a game id must reach the current-board path. Calling
+    // selectHistoricalPopulation('') returns corrupt and incorrectly labels tonight
+    // as a historical restoration withhold.
+    if (!gameId && currentRequest) {
+      // fall through
+    } else if (!input.restorationStore) {
       if (!currentRequest) return emptyHistoricalExplorer(input, 'unconfigured');
+    } else if (!gameId) {
+      return emptyHistoricalExplorer(input, 'missing');
     } else {
       const population = await selectHistoricalPopulation(input.restorationStore, gameId);
       if (population === 'restoration') return serveHistoricalRestoration(input);
       if (population === 'finalized') return serveFinalizedHistorical({ ...input, store: input.restorationStore });
       if (!(population === 'missing' && currentRequest)) {
-        const reason = population === 'missing' ? 'missing' : population === 'denied' ? 'denied' : population === 'conflict' ? 'conflict' : 'corrupt';
+        const reason =
+          population === 'missing'
+            ? 'missing'
+            : population === 'denied'
+              ? 'denied'
+              : population === 'conflict'
+                ? 'conflict'
+                : 'corrupt';
         return emptyHistoricalExplorer(input, reason);
       }
     }

@@ -24,7 +24,14 @@ function pointerGameId(body: Buffer): string | null {
 async function readPointer(store: PropsObjectStore, key: string, gameId: string): Promise<'present' | 'missing' | 'denied' | 'corrupt'> {
   let located: 'present' | 'missing' | 'denied' | null = null;
   if (store.locate) {
-    located = await store.locate(key);
+    try {
+      located = await store.locate(key);
+    } catch (err) {
+      // Production locate is fail-closed for keys outside the exact published.json
+      // namespace. Treat that as denied discovery, not an HTTP 500 through the explorer.
+      if (err instanceof PropsArchiveError && err.code === 'not_covered') return 'denied';
+      throw err;
+    }
     if (located === 'missing' || located === 'denied') return located;
   }
   try {

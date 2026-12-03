@@ -4,9 +4,11 @@ import {
   PRODUCTION_RESTORATION_BUCKET,
   PRODUCTION_RESTORATION_ROLE_ARN,
   assertProductionRestorationTarget,
+  isProductionHistoricalObjectKey,
   productionReadStore,
   productionRestorationEnabled,
 } from '@/lib/historical/props-production-reader';
+import { PropsArchiveError } from '@/lib/historical/props-observation-archive';
 
 const enabled = {
   HISTORICAL_PROPS_SOURCE: 'restoration',
@@ -64,5 +66,36 @@ describe('production restoration reader', () => {
       },
     };
     await expect(productionReadStore(denied as unknown as S3Client).locate!(key)).resolves.toBe('denied');
+  });
+
+  it('allows exact research.v2 and research.v1 pointer discovery without weakening the single-pointer guard', async () => {
+    const v2 = 'historical-props/schema=props-research.v2/game=21718234/published.json';
+    const v1 = 'historical-props/schema=props-research.v1/game=21718234/published.json';
+    const restoration = 'historical-props/schema=props-source-restoration.v1/game=21717922/published.json';
+    expect(isProductionHistoricalObjectKey(v2)).toBe(true);
+    expect(isProductionHistoricalObjectKey(v1)).toBe(true);
+    expect(isProductionHistoricalObjectKey(restoration)).toBe(true);
+    expect(isProductionHistoricalObjectKey('historical-props/schema=props-research.v2/game=21718234/')).toBe(false);
+    expect(isProductionHistoricalObjectKey('current/boards/21718234/published.json')).toBe(false);
+
+    const listed: string[] = [];
+    const client = {
+      async send(command: { constructor: { name: string }; input?: { Prefix?: string; MaxKeys?: number } }) {
+        listed.push(command.input?.Prefix ?? '');
+        expect(command.input?.MaxKeys).toBe(1);
+        return { Contents: [{ Key: command.input?.Prefix }] };
+      },
+    };
+    const store = productionReadStore(client as unknown as S3Client, isProductionHistoricalObjectKey);
+    await expect(store.locate!(v2)).resolves.toBe('present');
+    await expect(store.locate!(v1)).resolves.toBe('present');
+    await expect(store.locate!(restoration)).resolves.toBe('present');
+    expect(listed).toEqual([v2, v1, restoration]);
+    await expect(store.locate!('historical-props/schema=props-research.v2/game=21718234/objects/')).rejects.toBeInstanceOf(
+      PropsArchiveError,
+    );
+    await expect(store.locate!('historical-props/schema=props-research.v2/game=21718234/objects/')).rejects.toThrow(
+      /production historical discovery is only for one published pointer/,
+    );
   });
 });
