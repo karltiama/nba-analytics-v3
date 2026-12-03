@@ -2,6 +2,12 @@
 # Plan mode is the default. Recurring execute requires scheduled authorization.
 # Manual canary still binds a selection sha and refuses SCHEDULED=authorized.
 # Maximum 25 game-run records per scheduled invocation.
+#
+# R6C.2B apply hazard: package_ready defaults to false. Once the Lambda and
+# schedules exist in remote state, an apply with that default destroys them
+# (count → 0). Live production keeps package_ready=true and
+# scheduled_authorized=true in an operator-only auto.tfvars outside git.
+# Do not run an unrestricted apply without those values matching live.
 
 variable "props_control_retention_database_url" {
   description = "Pooler URL for court_context_props_control_retention. Leave empty until the login exists. Do not commit the value."
