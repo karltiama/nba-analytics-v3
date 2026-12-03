@@ -20,6 +20,8 @@ locals {
     "player_props",
     # R6A.1A: bounded odds collector; 15m schedule; 819200-byte reservation.
     "odds",
+    # R6A.2A: bounded injury collector; 15,073,280-byte reservation; S3-first props coexistence.
+    "injuries",
   ])
   family_schedule_enabled = {
     nightly          = var.live_ingestion_enabled && var.nightly_execution_enabled
@@ -373,9 +375,10 @@ resource "aws_lambda_function" "injuries_snapshot" {
       local.bdl_rate_limit_env,
       var.injuries_lambda_env,
       {
-        BDL_RATE_LIMIT_TABLE   = aws_dynamodb_table.bdl_rate_limit.name
-        BDL_RATE_LIMIT_BACKEND = "dynamodb"
-        BDL_RATE_LIMIT_WORKER  = "injuries-snapshot"
+        BDL_RATE_LIMIT_TABLE      = aws_dynamodb_table.bdl_rate_limit.name
+        BDL_RATE_LIMIT_BACKEND    = "dynamodb"
+        BDL_RATE_LIMIT_WORKER     = "injuries-snapshot"
+        STORAGE_RESERVATION_TABLE = aws_dynamodb_table.storage_admission.name
         # Last merge: injuries_lambda_env cannot make this Lambda live unless injuries_execution_enabled.
         LIVE_INGESTION_ENABLED = local.family_schedule_enabled.injuries ? "1" : "0"
         DATA_MODE              = local.family_schedule_enabled.injuries ? "live_api" : "replay"
@@ -384,6 +387,27 @@ resource "aws_lambda_function" "injuries_snapshot" {
       }
     )
   }
+}
+
+# GetItem + conditional UpdateItem on the one admission ledger. No Scan, Delete, or second table.
+resource "aws_iam_role_policy" "injuries_storage_admission" {
+  name = "${var.injuries_lambda_function_name}-storage-admission"
+  role = aws_iam_role.lambda_injuries_execution.id
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid    = "InjuriesReservationLedger"
+        Effect = "Allow"
+        Action = [
+          "dynamodb:GetItem",
+          "dynamodb:UpdateItem"
+        ]
+        Resource = aws_dynamodb_table.storage_admission.arn
+      }
+    ]
+  })
 }
 
 # Handled failures return a result and never retry. The next scheduled pull is the retry, so an
