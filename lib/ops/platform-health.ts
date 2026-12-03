@@ -666,10 +666,6 @@ export async function collectPlatformHealth(opts?: {
       ),
     null
   );
-  const bbrefFreshness = await safeSection(
-    () => loadServingFreshness(`SELECT max(updated_at) AS ts FROM bbref_player_game_stats`),
-    null
-  );
   const shadowFreshness = await safeSection(
     () =>
       loadServingFreshness(
@@ -699,7 +695,7 @@ export async function collectPlatformHealth(opts?: {
       family.id === 'schedule_nightly_bdl' || family.id === 'game_status_sync'
         ? nightlyFreshness
         : family.id === 'bbref_boxscore'
-          ? bbrefFreshness
+          ? null
           : family.id === 'shadow_projection'
             ? shadowFreshness
             : family.id === 'scoreboard'

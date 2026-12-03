@@ -25,7 +25,7 @@ export function scoreboardMatchupHref(gameId: string, slateDate?: string | null)
   return date ? `/scoreboard/games/${id}?date=${date}` : `/scoreboard/games/${id}`;
 }
 
-/** The player page that reads analytics game logs (the older /players page reads BBRef). */
+/** The player page that reads analytics game logs. */
 export function playerPageHref(playerId: string): string {
   return `/betting/players/${encodeURIComponent(playerId.trim())}`;
 }

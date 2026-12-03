@@ -1,10 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getBBRefUpcomingGames } from '@/lib/teams/bbref-queries';
+import { getAnalyticsUpcomingGames } from '@/lib/teams/analytics-product';
 
 /**
- * GET /api/teams/[teamId]/upcoming
- * 
- * Fetches upcoming games for a team
+ * Upcoming games and the current analytics season record entering each game.
  */
 export async function GET(
   request: NextRequest,
@@ -12,41 +10,12 @@ export async function GET(
 ) {
   try {
     const { teamId } = await params;
-    const searchParams = request.nextUrl.searchParams;
-    const limit = parseInt(searchParams.get('limit') || '5');
-
-    const upcomingGames = await getBBRefUpcomingGames(teamId, limit);
-
-    return NextResponse.json({
-      games: upcomingGames,
-    });
-  } catch (error: any) {
+    const limit = parseInt(request.nextUrl.searchParams.get('limit') || '5', 10);
+    const games = await getAnalyticsUpcomingGames(teamId, Number.isFinite(limit) ? limit : 5);
+    return NextResponse.json({ games, source: 'analytics' });
+  } catch (error: unknown) {
+    const message = error instanceof Error ? error.message : 'Failed to fetch upcoming games';
     console.error('Error fetching upcoming games:', error);
-    return NextResponse.json(
-      { error: 'Failed to fetch upcoming games', message: error.message },
-      { status: 500 }
-    );
+    return NextResponse.json({ error: 'Failed to fetch upcoming games', message }, { status: 500 });
   }
 }
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-

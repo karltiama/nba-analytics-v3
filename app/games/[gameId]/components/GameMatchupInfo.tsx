@@ -1,5 +1,5 @@
 import Link from 'next/link';
-import { getMultipleOpponentDefensiveRankings } from '@/lib/players/queries';
+import { getMultipleOpponentDefensiveRankings } from '@/lib/teams/defensive-rankings';
 
 interface GameMatchupInfoProps {
   game: {

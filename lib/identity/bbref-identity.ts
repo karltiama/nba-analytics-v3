@@ -1,7 +1,7 @@
 /**
  * BBRef player identity — DEFERRED in 13R.3.
  *
- * Boxscore scraper and bbref_player_game_stats resolve players by name against
+ * The retired box-score scraper resolved players by name against
  * public.players / rosters. There is no certified bbref provider-bridge population
  * on player_provider_ids. Names remain diagnostic only.
  *

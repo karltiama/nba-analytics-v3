@@ -50,7 +50,7 @@ export function PlayerGameLogs({ games, seasonLabel }: PlayerGameLogsProps) {
     return (
       <div className="bg-white dark:bg-zinc-900 rounded-lg shadow-sm border border-zinc-200 dark:border-zinc-800 p-6">
         <p className="text-zinc-600 dark:text-zinc-400">
-          No BBRef game logs for {seasonLabel} yet.
+          No current-season game logs for {seasonLabel} yet.
         </p>
       </div>
     );

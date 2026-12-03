@@ -1,54 +1,21 @@
-import { NextRequest, NextResponse } from 'next/server';
-import { getTeamInfo } from '@/lib/teams/queries';
+import { NextResponse } from 'next/server';
+import { getTeamById, resolveAnalyticsTeamId } from '@/lib/teams/analytics-queries';
 
-/**
- * GET /api/teams/[teamId]
- * 
- * Fetches basic team information
- */
 export async function GET(
-  request: NextRequest,
+  _request: Request,
   { params }: { params: Promise<{ teamId: string }> }
 ) {
   try {
     const { teamId } = await params;
-    const team = await getTeamInfo(teamId);
-
+    const analyticsTeamId = await resolveAnalyticsTeamId(teamId);
+    const team = analyticsTeamId ? await getTeamById(analyticsTeamId) : null;
     if (!team) {
-      return NextResponse.json(
-        { error: 'Team not found' },
-        { status: 404 }
-      );
+      return NextResponse.json({ error: 'Team not found' }, { status: 404 });
     }
-
     return NextResponse.json(team);
-  } catch (error: any) {
+  } catch (error: unknown) {
+    const message = error instanceof Error ? error.message : 'Failed to fetch team';
     console.error('Error fetching team:', error);
-    return NextResponse.json(
-      { error: 'Failed to fetch team', message: error.message },
-      { status: 500 }
-    );
+    return NextResponse.json({ error: 'Failed to fetch team', message }, { status: 500 });
   }
 }
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
