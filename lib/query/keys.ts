@@ -9,7 +9,12 @@ export const queryKeys = {
   /** League-wide Recent Form strip (auth-gated access; shared payload). */
   recentForm: {
     all: ['cc', 'recent-form'] as const,
-    strip: (stat: string, limit: number) => ['cc', 'recent-form', 'strip', stat, limit] as const,
+    /**
+     * Include season + ET as-of day so season transitions and day rollover
+     * cannot reuse an incompatible client entry. Stat/limit keep cache isolation.
+     */
+    strip: (stat: string, limit: number, season: string, asOfEt: string) =>
+      ['cc', 'recent-form', 'strip', season, asOfEt, stat, limit] as const,
   },
 
   /** Placeholder shapes for future migrations — do not wire unless needed. */

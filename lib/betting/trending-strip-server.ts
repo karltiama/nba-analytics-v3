@@ -30,11 +30,18 @@ export type TrendingStripPayload = {
   season: string;
 };
 
+export type TrendingStripStageTimings = {
+  throughMs: number;
+  stripSqlMs: number;
+  totalComputeMs: number;
+};
+
 export type TrendingStripLoadResult = {
   payload: TrendingStripPayload;
-  /** wall ms for the cached function body (miss) or ~0 on data return after lookup */
+  /** wall ms for the cached function body (miss) or lookup */
   computeMs: number;
   cacheStatus: 'HIT' | 'MISS' | 'BYPASS';
+  stages: TrendingStripStageTimings;
 };
 
 function normalizeStat(stat: TrendingStat): TrendingStat {
@@ -50,24 +57,32 @@ async function computeTrendingStripPayload(
   stat: TrendingStat,
   limit: number,
   asOfEt: string
-): Promise<TrendingStripPayload> {
-  // asOfEt is part of the cache key so daily cutoff rotation is explicit.
+): Promise<{ payload: TrendingStripPayload; stages: TrendingStripStageTimings }> {
   void asOfEt;
+  const totalStarted = performance.now();
   const throughStarted = performance.now();
   const through = await getTrendingStripThrough();
-  void throughStarted;
-  // Freshness uses "now" at compute time; TTL bounds reuse after ingest lag.
+  const throughMs = Math.round(performance.now() - throughStarted);
   const freshness = trendingStripFreshness(through, new Date());
+  const stripStarted = performance.now();
   const players = freshness.stale
     ? []
     : await getTrendingPlayersStrip(stat, limit, freshness.cutoff);
+  const stripSqlMs = Math.round(performance.now() - stripStarted);
   return {
-    players,
-    stat,
-    through: freshness.through,
-    stale: freshness.stale,
-    calcVersion: TRENDING_STRIP_CALC_VERSION,
-    season,
+    payload: {
+      players,
+      stat,
+      through: freshness.through,
+      stale: freshness.stale,
+      calcVersion: TRENDING_STRIP_CALC_VERSION,
+      season,
+    },
+    stages: {
+      throughMs,
+      stripSqlMs,
+      totalComputeMs: Math.round(performance.now() - totalStarted),
+    },
   };
 }
 
@@ -87,25 +102,29 @@ export async function loadCachedTrendingStrip(input: {
   const now = input.now ?? new Date();
   const season = getAnalyticsSeason();
   const asOfEt = etYmd(now);
+  const emptyStages: TrendingStripStageTimings = { throughMs: 0, stripSqlMs: 0, totalComputeMs: 0 };
 
   if (input.bypassCache) {
     const started = performance.now();
-    const payload = await computeTrendingStripPayload(season, stat, limit, asOfEt);
+    const { payload, stages } = await computeTrendingStripPayload(season, stat, limit, asOfEt);
     return {
       payload,
       computeMs: Math.round(performance.now() - started),
       cacheStatus: 'BYPASS',
+      stages,
     };
   }
 
   const started = performance.now();
   let computeMs = 0;
+  let stages = emptyStages;
   const cached = unstable_cache(
     async () => {
       const innerStarted = performance.now();
-      const payload = await computeTrendingStripPayload(season, stat, limit, asOfEt);
+      const computed = await computeTrendingStripPayload(season, stat, limit, asOfEt);
       computeMs = Math.round(performance.now() - innerStarted);
-      return payload;
+      stages = computed.stages;
+      return computed.payload;
     },
     [
       'trending-strip',
@@ -121,15 +140,13 @@ export async function loadCachedTrendingStrip(input: {
 
   const payload = await cached();
   const wallMs = Math.round(performance.now() - started);
-  // Heuristic: inner computeMs set only on miss in this process; hits return fast.
-  const cacheStatus: 'HIT' | 'MISS' = computeMs > 0 || wallMs > 50 ? (computeMs > 0 ? 'MISS' : 'HIT') : 'HIT';
-  // Prefer explicit miss marker when we ran SQL in this invocation.
-  const status = computeMs > 0 ? 'MISS' : cacheStatus;
+  const status: 'HIT' | 'MISS' = computeMs > 0 ? 'MISS' : 'HIT';
 
   return {
     payload,
     computeMs: computeMs || wallMs,
     cacheStatus: status,
+    stages: status === 'MISS' ? stages : emptyStages,
   };
 }
 

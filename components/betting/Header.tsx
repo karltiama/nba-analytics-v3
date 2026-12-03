@@ -1,12 +1,12 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { DropdownMenu } from 'radix-ui';
 import { User, Zap, LogIn, LogOut, ChevronDown, Settings, Menu, CircleHelp } from 'lucide-react';
 import { signOutToLogin } from '@/lib/auth/logout';
-import { PROFILE_UPDATED_EVENT } from '@/lib/auth/profile-events';
+import { useUserProfile } from '@/lib/auth/use-user-profile';
 import { clearBrowserQueryClient } from '@/lib/query/client';
 import { createSupabaseBrowserClient } from '@/lib/supabase/client';
 import { cn } from '@/lib/utils';
@@ -22,19 +22,6 @@ interface HeaderProps {
   teamName?: string;
   teamAbbr?: string;
 }
-
-type ProfilePayload = {
-  displayName: string | null;
-  username: string | null;
-  email: string | null;
-  timezone: string;
-};
-
-/**
- * Last account this browser tab resolved. Client-only: it is written from effects, never on the server,
- * so the first server render and hydration both start from null.
- */
-let accountCache: { userId: string; profile: ProfilePayload; loaded: boolean } | null = null;
 
 function navItemActive(pathname: string, href: string): boolean {
   if (href === '/dashboard') return pathname === '/dashboard';
@@ -86,95 +73,35 @@ export function Header({ teamName, teamAbbr }: HeaderProps) {
   const { legs } = useParlaySelection();
 
   const supabase = useMemo(() => createSupabaseBrowserClient(), []);
-
-  // Each section layout mounts its own Header, so seed from the last account this tab saw.
-  const [sessionState, setSessionState] = useState<'loading' | 'guest' | 'user'>(() =>
-    accountCache ? 'user' : 'loading'
-  );
-  const [profile, setProfile] = useState<ProfilePayload | null>(() => accountCache?.profile ?? null);
-  const [profileLoaded, setProfileLoaded] = useState(() => accountCache?.loaded ?? false);
+  const {
+    data: profile,
+    userId,
+    sessionEmail,
+    authResolved,
+    isGuest,
+    isFetched: profileFetched,
+    isError: profileError,
+  } = useUserProfile();
   const [tourOpen, setTourOpen] = useState(false);
-  const userIdRef = useRef<string | null>(accountCache?.userId ?? null);
 
-  /**
-   * Signed-in UI follows getUser, the same check the proxy uses. Profile API only enriches fields.
-   * Keeps the last known profile for the same user while it refreshes, so the label never drops
-   * back to the email prefix mid-session.
-   */
-  const syncAccount = useCallback(async () => {
-    const { data } = await supabase.auth.getUser();
-    const user = data.user;
-    if (!user) {
-      accountCache = null;
-      userIdRef.current = null;
-      setSessionState('guest');
-      setProfile(null);
-      setProfileLoaded(false);
-      return;
-    }
-
-    const sessionEmail = user.email ?? null;
-    if (userIdRef.current !== user.id) {
-      userIdRef.current = user.id;
-      const seed = { displayName: null, username: null, email: sessionEmail, timezone: 'America/New_York' };
-      accountCache = { userId: user.id, profile: seed, loaded: false };
-      setProfile(seed);
-      setProfileLoaded(false);
-    }
-    setSessionState('user');
-
-    try {
-      const res = await fetch('/api/user/profile', { credentials: 'include', cache: 'no-store' });
-      if (!res.ok) return;
-      const body = (await res.json()) as { profile?: ProfilePayload };
-      const p = body.profile;
-      if (!p || userIdRef.current !== user.id) return;
-      const next = {
-        displayName: p.displayName ?? null,
-        username: p.username ?? null,
-        email: p.email ?? sessionEmail,
-        timezone: p.timezone ?? 'America/New_York',
-      };
-      accountCache = { userId: user.id, profile: next, loaded: true };
-      setProfile(next);
-      setProfileLoaded(true);
-    } catch {
-      // keep the last known profile
-    } finally {
-      if (userIdRef.current === user.id) setProfileLoaded(true);
-    }
-  }, [supabase]);
-
-  useEffect(() => {
-    void syncAccount();
-    const {
-      data: { subscription },
-    } = supabase.auth.onAuthStateChange((event) => {
-      // INITIAL_SESSION duplicates the mount sync; token refreshes don't change who is signed in.
-      if (event === 'INITIAL_SESSION' || event === 'TOKEN_REFRESHED') return;
-      void syncAccount();
-    });
-    const onProfileUpdated = () => void syncAccount();
-    window.addEventListener(PROFILE_UPDATED_EVENT, onProfileUpdated);
-    return () => {
-      subscription.unsubscribe();
-      window.removeEventListener(PROFILE_UPDATED_EVENT, onProfileUpdated);
-    };
-  }, [supabase, syncAccount]);
+  const sessionState: 'loading' | 'guest' | 'user' = !authResolved
+    ? 'loading'
+    : isGuest
+      ? 'guest'
+      : 'user';
 
   const handleSignOut = useCallback(async () => {
-    accountCache = null;
-    userIdRef.current = null;
-    setSessionState('guest');
-    setProfile(null);
     clearBrowserQueryClient();
     const next = await signOutToLogin(() => supabase.auth.signOut());
     window.location.assign(next);
   }, [supabase]);
 
+  const profileLoaded = !userId || profileFetched || profileError;
+  const email = profile?.email ?? sessionEmail;
   const namedLabel = profile?.displayName?.trim() || profile?.username?.trim() || null;
   // Email prefix only once the profile has answered with no name; before that, a neutral placeholder.
-  const displayLabel = namedLabel || (profileLoaded ? profile?.email?.split('@')[0] || 'Account' : null);
+  const displayLabel = namedLabel || (profileLoaded ? email?.split('@')[0] || 'Account' : null);
+  const timezone = profile?.timezone ?? 'America/New_York';
 
   return (
     <header className="sticky top-0 z-50 bg-[#f7f9f7]/90 backdrop-blur-md border-b border-[#DCE9EA]">
@@ -368,10 +295,10 @@ export function Header({ teamName, teamAbbr }: HeaderProps) {
                     <>
                       <div className="px-3 py-2 border-b border-[#DCE9EA] mb-1">
                         <p className="text-sm font-medium text-[#063f46] truncate">{displayLabel}</p>
-                        {profile?.email ? (
-                          <p className="type-metadata truncate mt-0.5">{profile.email}</p>
+                        {email ? (
+                          <p className="type-metadata truncate mt-0.5">{email}</p>
                         ) : null}
-                        <p className="type-metadata mt-1">TZ: {profile?.timezone}</p>
+                        <p className="type-metadata mt-1">TZ: {timezone}</p>
                       </div>
                       <DropdownMenu.Item
                         className="flex cursor-pointer items-center gap-2 rounded-lg px-3 py-2.5 text-sm text-[#063f46] outline-none hover:bg-[#f7f9f7] focus:bg-[#f7f9f7]"

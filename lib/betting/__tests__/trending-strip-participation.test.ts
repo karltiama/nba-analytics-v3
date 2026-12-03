@@ -35,6 +35,17 @@ describe('trending strip / insights participation (PERF.2)', () => {
     expect(text).toMatch(/ROW_NUMBER\(\) OVER[\s\S]*WHERE sub\.rn <= 5/);
   });
 
+  it('filters eligible players before season-wide L5 / team windows', async () => {
+    await getTrendingPlayersStrip('pts', 15);
+    const text = String(mockQuery.mock.calls[0][0]);
+    expect(text).toMatch(/WITH eligible AS \(/);
+    expect(text).toMatch(/FROM eligible e/);
+    const eligibleIdx = text.indexOf('WITH eligible AS');
+    const l5Idx = text.indexOf('player_l5 AS');
+    expect(eligibleIdx).toBeGreaterThanOrEqual(0);
+    expect(l5Idx).toBeGreaterThan(eligibleIdx);
+  });
+
   it('skips season_3pm log scan for non-3pm tabs', async () => {
     await getTrendingPlayersStrip('pts', 15);
     const text = String(mockQuery.mock.calls[0][0]);

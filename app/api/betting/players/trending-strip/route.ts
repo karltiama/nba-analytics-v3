@@ -35,7 +35,10 @@ export async function GET(request: NextRequest) {
     const limit = Math.min(Math.max(parseInt(params.get('limit') || '15', 10) || 15, 1), 30);
 
     const stripStarted = performance.now();
-    const { payload, computeMs, cacheStatus } = await loadCachedTrendingStrip({ stat, limit });
+    const { payload, computeMs, cacheStatus, stages } = await loadCachedTrendingStrip({
+      stat,
+      limit,
+    });
     const stripWallMs = Math.round(performance.now() - stripStarted);
 
     const response = NextResponse.json({
@@ -51,6 +54,8 @@ export async function GET(request: NextRequest) {
         `auth;dur=${authMs}`,
         `strip;dur=${stripWallMs}`,
         `compute;dur=${computeMs}`,
+        `through;dur=${stages.throughMs}`,
+        `sql;dur=${stages.stripSqlMs}`,
         `cache;desc="${cacheStatus}"`,
       ].join(', ')
     );

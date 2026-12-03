@@ -11,7 +11,7 @@ import type {
 } from '@/lib/betting/types';
 
 /** Bumps shared server-cache keys when strip SQL semantics change. */
-export const TRENDING_STRIP_CALC_VERSION = 'strip-v2-played';
+export const TRENDING_STRIP_CALC_VERSION = 'strip-v3-eligible-first';
 
 /**
  * Betting Dashboard Query Functions
@@ -257,32 +257,41 @@ export async function getTrendingPlayersFromAnalytics(limit: number = 10): Promi
   const played = playedCountingPredicate('pgl');
   const result = await query(
     `
-    WITH player_team AS (
-      SELECT DISTINCT ON (player_id) player_id, team_id
-      FROM analytics.player_game_logs
-      WHERE season = $1 AND game_date IS NOT NULL
-      ORDER BY player_id, game_date DESC NULLS LAST
+    WITH eligible AS (
+      SELECT psa.player_id, psa.games_played, psa.pts_avg, psa.reb_avg, psa.ast_avg
+      FROM analytics.player_season_averages psa
+      WHERE psa.season = $1
+        AND psa.games_played >= 5
+        AND psa.pts_avg >= 10
+    ),
+    player_team AS (
+      SELECT DISTINCT ON (e.player_id) e.player_id, pgl.team_id
+      FROM eligible e
+      JOIN analytics.player_game_logs pgl
+        ON pgl.player_id = e.player_id AND pgl.season = $1 AND pgl.game_date IS NOT NULL
+      ORDER BY e.player_id, pgl.game_date DESC NULLS LAST
     ),
     player_l5 AS (
       SELECT 
-        pgl.player_id,
-        AVG(pgl.points)::numeric as l5_avg_points,
-        AVG(pgl.rebounds)::numeric as l5_avg_rebounds,
-        AVG(pgl.assists)::numeric as l5_avg_assists
+        sub.player_id,
+        AVG(sub.points)::numeric as l5_avg_points,
+        AVG(sub.rebounds)::numeric as l5_avg_rebounds,
+        AVG(sub.assists)::numeric as l5_avg_assists
       FROM (
         SELECT 
-          pgl.player_id,
+          e.player_id,
           pgl.points,
           pgl.rebounds,
           pgl.assists,
-          ROW_NUMBER() OVER (PARTITION BY pgl.player_id ORDER BY g.start_time DESC NULLS LAST, pgl.game_date DESC NULLS LAST, pgl.game_id DESC) as rn
-        FROM analytics.player_game_logs pgl
+          ROW_NUMBER() OVER (PARTITION BY e.player_id ORDER BY g.start_time DESC NULLS LAST, pgl.game_date DESC NULLS LAST, pgl.game_id DESC) as rn
+        FROM eligible e
+        JOIN analytics.player_game_logs pgl
+          ON pgl.player_id = e.player_id AND pgl.season = $1
         JOIN analytics.games g ON pgl.game_id = g.game_id
         WHERE g.status = 'Final'
-          AND pgl.season = $1
           AND ${played}
           AND g.start_time <= now()
-      ) pgl
+      ) sub
       WHERE rn <= 5
       GROUP BY player_id
     )
@@ -292,27 +301,24 @@ export async function getTrendingPlayersFromAnalytics(limit: number = 10): Promi
       pt.team_id,
       t.abbreviation as team_abbr,
       COALESCE(p.position, 'N/A') as position,
-      psa.games_played,
-      psa.pts_avg as season_avg_points,
-      psa.reb_avg as season_avg_rebounds,
-      psa.ast_avg as season_avg_assists,
+      e.games_played,
+      e.pts_avg as season_avg_points,
+      e.reb_avg as season_avg_rebounds,
+      e.ast_avg as season_avg_assists,
       pl5.l5_avg_points,
       pl5.l5_avg_rebounds,
       pl5.l5_avg_assists,
       CASE 
-        WHEN psa.pts_avg > 0 THEN 
-          ((pl5.l5_avg_points - psa.pts_avg) / psa.pts_avg) * 100
+        WHEN e.pts_avg > 0 THEN 
+          ((pl5.l5_avg_points - e.pts_avg) / e.pts_avg) * 100
         ELSE 0
       END as points_trend_pct
-    FROM analytics.player_season_averages psa
-    JOIN analytics.players p ON p.player_id = psa.player_id
-    JOIN player_team pt ON pt.player_id = psa.player_id
+    FROM eligible e
+    JOIN analytics.players p ON p.player_id = e.player_id
+    JOIN player_team pt ON pt.player_id = e.player_id
     JOIN analytics.teams t ON t.team_id = pt.team_id
-    JOIN player_l5 pl5 ON pl5.player_id = psa.player_id
-    WHERE psa.season = $1
-      AND psa.games_played >= 5
-      AND psa.pts_avg >= 10
-    ORDER BY ABS(((pl5.l5_avg_points - psa.pts_avg) / NULLIF(psa.pts_avg, 0)) * 100) DESC
+    JOIN player_l5 pl5 ON pl5.player_id = e.player_id
+    ORDER BY ABS(((pl5.l5_avg_points - e.pts_avg) / NULLIF(e.pts_avg, 0)) * 100) DESC, p.player_id ASC
     LIMIT $2
     `,
     [getAnalyticsSeason(), limit]
@@ -449,15 +455,18 @@ export async function getTrendingPlayersStrip(
   const played = playedCountingPredicate('pgl');
   // Season 3PM has no column on player_season_averages — only scan logs for the 3pm tab.
   const needSeason3pm = stat === '3pm';
+  // Eligible-first: same final filters as before, applied before season-wide windows.
   const season3pmCte = needSeason3pm
     ? `
     season_3pm AS (
       SELECT
         pgl.player_id,
         AVG(pgl.three_pointers_made)::numeric AS s_3pm
-      FROM analytics.player_game_logs pgl
+      FROM eligible e
+      JOIN analytics.player_game_logs pgl
+        ON pgl.player_id = e.player_id AND pgl.season = $1
       JOIN analytics.games g ON pgl.game_id = g.game_id
-      WHERE g.status = 'Final' AND pgl.season = $1
+      WHERE g.status = 'Final'
         AND ${played}
         AND g.start_time <= now()
       GROUP BY pgl.player_id
@@ -467,41 +476,56 @@ export async function getTrendingPlayersStrip(
     ? `
     season_src AS (
       SELECT
-        psa.player_id,
-        psa.pts_avg  AS s_pts,
-        psa.reb_avg  AS s_reb,
-        psa.ast_avg  AS s_ast,
-        psa.pra_avg  AS s_pra,
+        e.player_id,
+        e.s_pts,
+        e.s_reb,
+        e.s_ast,
+        e.s_pra,
         COALESCE(s3.s_3pm, 0) AS s_3pm,
-        psa.games_played
-      FROM analytics.player_season_averages psa
-      LEFT JOIN season_3pm s3 ON s3.player_id = psa.player_id
-      WHERE psa.season = $1
+        e.games_played
+      FROM eligible e
+      LEFT JOIN season_3pm s3 ON s3.player_id = e.player_id
     ),`
     : `
     season_src AS (
       SELECT
-        psa.player_id,
-        psa.pts_avg  AS s_pts,
-        psa.reb_avg  AS s_reb,
-        psa.ast_avg  AS s_ast,
-        psa.pra_avg  AS s_pra,
+        e.player_id,
+        e.s_pts,
+        e.s_reb,
+        e.s_ast,
+        e.s_pra,
         0::numeric AS s_3pm,
-        psa.games_played
-      FROM analytics.player_season_averages psa
-      WHERE psa.season = $1
+        e.games_played
+      FROM eligible e
     ),`;
 
   const result = await query(
     `
-    WITH player_team AS (
-      SELECT DISTINCT ON (player_id) player_id, team_id
-      FROM analytics.player_game_logs
-      WHERE season = $1 AND game_date IS NOT NULL
-      ORDER BY player_id, game_date DESC NULLS LAST
+    WITH eligible AS (
+      SELECT
+        psa.player_id,
+        psa.pts_avg AS s_pts,
+        psa.reb_avg AS s_reb,
+        psa.ast_avg AS s_ast,
+        psa.pra_avg AS s_pra,
+        psa.games_played
+      FROM analytics.player_season_averages psa
+      WHERE psa.season = $1
+        AND psa.games_played >= 5
+        AND psa.pts_avg >= 10
     ),
 
-    -- L5 over newest five *played* Final logs (DNP excluded before ranking)
+    player_team AS (
+      SELECT DISTINCT ON (e.player_id) e.player_id, pgl.team_id
+      FROM eligible e
+      JOIN analytics.player_game_logs pgl
+        ON pgl.player_id = e.player_id
+       AND pgl.season = $1
+       AND pgl.game_date IS NOT NULL
+      ORDER BY e.player_id, pgl.game_date DESC NULLS LAST
+    ),
+
+    -- L5 over newest five *played* Final logs for eligible players only
     player_l5 AS (
       SELECT
         sub.player_id,
@@ -513,12 +537,14 @@ export async function getTrendingPlayersStrip(
         MAX(sub.game_date)                    AS last_game_date
       FROM (
         SELECT
-          pgl.player_id, pgl.points, pgl.rebounds, pgl.assists,
+          e.player_id, pgl.points, pgl.rebounds, pgl.assists,
           pgl.three_pointers_made, pgl.pra, pgl.game_date,
-          ROW_NUMBER() OVER (PARTITION BY pgl.player_id ORDER BY g.start_time DESC NULLS LAST, pgl.game_date DESC NULLS LAST, pgl.game_id DESC) AS rn
-        FROM analytics.player_game_logs pgl
+          ROW_NUMBER() OVER (PARTITION BY e.player_id ORDER BY g.start_time DESC NULLS LAST, pgl.game_date DESC NULLS LAST, pgl.game_id DESC) AS rn
+        FROM eligible e
+        JOIN analytics.player_game_logs pgl
+          ON pgl.player_id = e.player_id AND pgl.season = $1
         JOIN analytics.games g ON pgl.game_id = g.game_id
-        WHERE g.status = 'Final' AND pgl.season = $1
+        WHERE g.status = 'Final'
           AND ${played}
           AND g.start_time <= now()
       ) sub
@@ -550,9 +576,7 @@ export async function getTrendingPlayersStrip(
       JOIN player_l5 pl5         ON pl5.player_id = season_src.player_id
       LEFT JOIN analytics.player_provider_ids nba
         ON nba.player_entity_id = p.player_entity_id AND nba.provider = 'nba'
-      WHERE season_src.games_played >= 5
-        AND season_src.s_pts >= 10
-        AND (${col.l5} - ${col.season}) > 0
+      WHERE (${col.l5} - ${col.season}) > 0
         AND ($3::date IS NULL OR pl5.last_game_date >= $3::date)
       ORDER BY ABS(${col.l5} - ${col.season}) DESC, p.player_id ASC
       LIMIT $2

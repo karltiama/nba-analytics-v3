@@ -66,15 +66,18 @@ describe('trending strip server cache helpers', () => {
 
   it('exposes a 300s TTL and calc version on strip payloads', async () => {
     expect(TRENDING_STRIP_SERVER_TTL_SECONDS).toBe(300);
-    const { payload, cacheStatus } = await loadCachedTrendingStrip({
+    const { payload, cacheStatus, stages } = await loadCachedTrendingStrip({
       stat: 'pts',
       limit: 15,
       bypassCache: true,
     });
     expect(payload.calcVersion).toBe(TRENDING_STRIP_CALC_VERSION);
+    expect(payload.calcVersion).toContain('eligible-first');
     expect(payload.stale).toBe(false);
     expect(payload.players).toHaveLength(1);
     expect(cacheStatus).toBe('BYPASS');
+    expect(stages.throughMs).toBeGreaterThanOrEqual(0);
+    expect(stages.stripSqlMs).toBeGreaterThanOrEqual(0);
     expect(getTrendingPlayersStrip).toHaveBeenCalledWith('pts', 15, expect.any(String));
   });
 
