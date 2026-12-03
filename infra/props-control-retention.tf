@@ -462,10 +462,11 @@ resource "aws_cloudwatch_metric_alarm" "props_control_retention_manifest_mismatc
   depends_on          = [aws_cloudwatch_log_metric_filter.props_control_retention_manifest_mismatch]
 }
 
+# P3 informational: normal lock refusal stays visible in CloudWatch /ops, not email.
 resource "aws_cloudwatch_metric_alarm" "props_control_retention_lock_refusal" {
   count               = var.props_control_retention_package_ready ? 1 : 0
   alarm_name          = "nba-props-control-retention-lock-refusal"
-  alarm_description   = "Props control retention refused concurrent work because advisory lock 874211 was held. Overlap is expected only when two schedules collide; investigate if sustained."
+  alarm_description   = "P3 informational. Props control retention refused concurrent work because advisory lock 874211 was held. Overlap is expected when schedules collide. Metric retained; no SNS email. Investigate only if sustained across many windows."
   namespace           = "CourtContext/PropsControlRetention"
   metric_name         = "PropsControlRetentionLockRefusal"
   statistic           = "Sum"
@@ -474,7 +475,6 @@ resource "aws_cloudwatch_metric_alarm" "props_control_retention_lock_refusal" {
   threshold           = 2
   comparison_operator = "GreaterThanOrEqualToThreshold"
   treat_missing_data  = "notBreaching"
-  alarm_actions       = local.ingestion_alarm_actions
   depends_on          = [aws_cloudwatch_log_metric_filter.props_control_retention_lock_refusal]
 }
 
