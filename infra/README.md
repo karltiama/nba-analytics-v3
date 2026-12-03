@@ -7,8 +7,18 @@ Terraform setup to manage the **nightly-bdl-updater**, **odds-pre-game-snapshot*
 ## Prerequisites
 
 - **AWS CLI** configured (credentials and region).
-- **Terraform** installed (>= 1.0).
-- **Node.js 22** for building the Lambdas.
+- **Terraform 1.14.6** for production plans/applies (pinned binary). Do not use Homebrew 1.17.x for Court Context production.
+- **Node.js 22** for building the Lambdas (app pin is `package.json` `engines.node`; ingestion Lambdas use `nodejs22.x`).
+
+## Apply safeguards (R6C.2B)
+
+Unrestricted `terraform apply` is **NO-GO** until a reviewed full plan is empty of surprises.
+
+- Operator-only auto.tfvars (gitignored / outside the repo) must match live for props-control retention (`package_ready`, `scheduled_authorized`, database URL) and historical finalizer activation. Defaults of `false`/empty will **destroy or disable** live retention/finalizer resources that already exist in state.
+- Local `.package` zips rarely byte-match live Lambda packages; expect `source_code_hash` noise unless you restore exact deployed artifacts.
+- Player-props controller and worker share one archive; targeted package drift can make a full apply overwrite one function with the other's zip.
+- Secret URL values in local tfvars often differ from live even when keys match — treat env diffs as credential risk, not free edits.
+- Prefer targeted `-target` applies for monitoring/lifecycle only after an explicit resource review.
 
 ## Secrets
 

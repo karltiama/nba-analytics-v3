@@ -447,6 +447,11 @@ resource "aws_lambda_permission" "allow_eventbridge_injuries" {
 # - Controller Lambda: discovers games and enqueues one SQS message per game.
 # - Worker Lambda: processes one game per message and performs bulk writes.
 # -----------------------------------------------------------------------------
+# Controller and worker share one zip (controller.handler + worker.handler).
+# Live AWS CodeSha256 values can diverge after targeted package publishes.
+# An unrestricted apply that rebuilds only one handler path can overwrite the
+# other function with the shared archive. Rebuild the full dist, or target one
+# function only after confirming both handlers are in the zip (R6C.2B).
 data "archive_file" "player_props" {
   type        = "zip"
   source_dir  = "${path.module}/../lambda/player-props-snapshot/.package/dist"
