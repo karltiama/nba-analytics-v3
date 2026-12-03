@@ -11,7 +11,8 @@ import type { CurrentPropsObjectStore } from '@/lambda/player-props-snapshot/src
 import type { PropsObjectStore } from '@/lib/historical/props-observation-archive';
 import { historicalPropsSource } from '@/lib/props/s3-closing/source';
 import type { HistoricalUnavailableGame } from '@/lib/betting/props-explorer-historical-closing';
-import { getPlayerPropModelInputs, type PlayerPropModelInputs } from '@/lib/betting/player-prop-inputs';
+import type { PlayerPropModelInputs } from '@/lib/betting/player-prop-inputs';
+import { loadInputsForPlayers } from '@/lib/betting/props-explorer-model-batch';
 import { getCalibrationVersion } from '@/lib/betting/ev-calibration';
 import { resolveEvTrack } from '@/lib/betting/ev-selection-policy';
 import { computePropEvFields, type PropEvFields } from '@/lib/betting/player-prop-ev-row';
@@ -501,26 +502,6 @@ async function loadMovementHistory(rows: PropsExplorerDbRow[]): Promise<Map<stri
     out.set(k, arr);
   }
   return out;
-}
-
-async function loadInputsForPlayers(playerIds: number[]): Promise<Map<number, PlayerPropModelInputs | null>> {
-  const map = new Map<number, PlayerPropModelInputs | null>();
-  const unique = [...new Set(playerIds)];
-  const chunkSize = 12;
-  for (let c = 0; c < unique.length; c += chunkSize) {
-    const chunk = unique.slice(c, c + chunkSize);
-    await Promise.all(
-      chunk.map(async (id) => {
-        try {
-          const inputs = await getPlayerPropModelInputs(String(id));
-          map.set(id, inputs);
-        } catch {
-          map.set(id, null);
-        }
-      })
-    );
-  }
-  return map;
 }
 
 function sortKey(

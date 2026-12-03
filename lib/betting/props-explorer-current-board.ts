@@ -1,6 +1,7 @@
 import { query } from '@/lib/db';
 import { noVigProbability } from '@/lib/betting/market-probability';
 import { isActivePaperBetAllowed, LATEST_OBSERVED_LINE_LABEL, STALE_OBSERVED_LINE_LABEL } from '@/lib/betting/props-market-context';
+import { enrichCurrentBoardRows } from '@/lib/betting/props-explorer-current-board-enrichment';
 import { classifyCurrentMovement, computeMovement, type CurrentMovementAvailability, type MovementObservation, type PropsExplorerMovement } from '@/lib/betting/props-explorer-movement';
 import type { HistoricalUnavailableGame } from '@/lib/betting/props-explorer-historical-closing';
 import { priceScopeForBooks, type GetPlayerPropsForExplorerInput, type PropsExplorerBestPrice, type PropsExplorerRow, type SelectedExplorerGame } from '@/lib/betting/props-explorer-serving';
@@ -156,7 +157,7 @@ export async function serveLivePropsFromCurrentBoard(input: GetPlayerPropsForExp
   lineLabel: string;
   dateEt: string;
   evSelectedTrack: string;
-  calibrationVersion: null;
+  calibrationVersion: string | null;
   evFetchCap: null;
   sort: string;
   selectedGame: SelectedExplorerGame | null;
@@ -286,10 +287,24 @@ export async function serveLivePropsFromCurrentBoard(input: GetPlayerPropsForExp
     };
   });
 
+  // Optional model enrichment: markets stay S3; stats reuse getPlayerPropModelInputs.
+  // Disabled unless CURRENT_BOARD_MODEL_ENRICHMENT=enabled (egress gate).
+  let enrichedRows = rows;
+  let evSelectedTrack: string = 's3';
+  let calibrationVersion: string | null = null;
+  try {
+    const enriched = await enrichCurrentBoardRows({ rows, now: input.now });
+    enrichedRows = enriched.rows;
+    evSelectedTrack = enriched.evSelectedTrack;
+    calibrationVersion = enriched.calibrationVersion;
+  } catch {
+    // Preserve market rows when optional enrichment fails.
+  }
+
   const available = boards.length > 0;
   const onlyStale = available && boards.every((item) => item.board.freshness === 'stale');
   return {
-    rows,
+    rows: enrichedRows,
     totalMatching,
     marketContext: 'live',
     sourceTable: S3_CURRENT_PROPS_SOURCE,
@@ -299,8 +314,8 @@ export async function serveLivePropsFromCurrentBoard(input: GetPlayerPropsForExp
         ? STALE_OBSERVED_LINE_LABEL
         : LATEST_OBSERVED_LINE_LABEL,
     dateEt: input.dateEt,
-    evSelectedTrack: 's3',
-    calibrationVersion: null,
+    evSelectedTrack,
+    calibrationVersion,
     evFetchCap: null,
     sort,
     selectedGame: input.selectedGame,
