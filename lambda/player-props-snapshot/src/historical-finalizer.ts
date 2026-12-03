@@ -589,7 +589,7 @@ async function runProductionFinalizer(parsed: { gameId?: string; mode: Finalizer
     const objects = productionPropsObjectStore(s3, config.bucket);
     const maxGames = Number(process.env.HISTORICAL_FINALIZER_MAX_GAMES ?? '1');
     // Await before finally so db.end() cannot close the session mid-flight.
-    return await executeHistoricalFinalizer({
+    const out = await executeHistoricalFinalizer({
       query: db,
       archiveStore,
       observationStore: objects,
@@ -598,6 +598,20 @@ async function runProductionFinalizer(parsed: { gameId?: string; mode: Finalizer
       gameId: parsed.gameId,
       mode: parsed.mode,
     });
+    const reasons = [...new Set((out.results ?? []).map((row) => row.reason))].sort();
+    console.log(JSON.stringify({
+      event: 'historical_finalizer_result',
+      status: out.status,
+      processed: out.processed,
+      mode: parsed.mode,
+      gameId: parsed.gameId ?? null,
+      reasons,
+      candidates: out.budgets.candidates,
+      queries: out.budgets.queries,
+      archiveReads: out.budgets.archiveReads,
+      publications: out.budgets.publications,
+    }));
+    return out;
   } finally {
     try {
       await db.end();

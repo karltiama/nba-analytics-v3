@@ -381,6 +381,69 @@ describe('historical finalizer entry', () => {
     expect(seen.some((sql) => sql.includes('LIMIT $1') && !sql.includes('start_time DESC'))).toBe(false);
   });
 
+  it('caps scheduled publications at one while still progressing past ineligible games', async () => {
+    const first = await archivesFor('940501', '2026-12-16T00:30:00.000Z');
+    const second = await archivesFor('940502', '2026-12-16T00:00:00.000Z');
+    const archives = new InMemoryArchiveStore();
+    for (const [key, value] of first.objects) archives.objects.set(key, value);
+    for (const [key, value] of second.objects) archives.objects.set(key, value);
+    const objects = new MemoryPropsObjectStore();
+    const run = await executeHistoricalFinalizer({
+      query: {
+        query: async (sql, params) => {
+          if (sql.includes('pg_try_advisory_lock')) return { rows: [{ locked: true }] };
+          if (sql.includes('pg_advisory_unlock')) return { rows: [] };
+          if (sql.includes('FROM analytics.games')) {
+            return { rows: [
+              { game_id: '940500', season: '2026', start_time: '2026-12-16T01:00:00.000Z', status: 'Final' },
+              { game_id: '940501', season: '2026', start_time: '2026-12-16T00:30:00.000Z', status: 'Final' },
+              { game_id: '940502', season: '2026', start_time: '2026-12-16T00:00:00.000Z', status: 'Final' },
+            ] };
+          }
+          if (String(params?.[0]) === '940500') {
+            return { rows: [{ pull_run_id: '1', status: 'started', archive_status: 'pending', archive_key: null, completed_at: null, universe: null }] };
+          }
+          const gameId = String(params?.[0]);
+          const tip = gameId === '940501' ? '2026-12-16T00:20:00.000Z' : '2026-12-15T23:50:00.000Z';
+          return { rows: [{ pull_run_id: '10', status: 'success', archive_status: 'archived', archive_key: `pull-${gameId}`, completed_at: tip, universe: 'closing' }] };
+        },
+      },
+      archiveStore: archives,
+      observationStore: objects,
+      researchStore: objects,
+      maxGames: 1,
+      now: new Date('2026-12-16T12:00:00.000Z'),
+    });
+    expect(run.processed).toBe(1);
+    expect(run.results.map((row) => [row.gameId, row.status, row.reason])).toEqual([
+      ['940500', 'pending', 'pending'],
+      ['940501', 'complete', 'published'],
+      ['940502', 'publication_cap', 'publication_cap'],
+    ]);
+  });
+
+  it('refuses a second concurrent finalizer when the advisory lock is held', async () => {
+    const run = await executeHistoricalFinalizer({
+      query: {
+        query: async (sql) => {
+          if (sql.includes('pg_try_advisory_lock')) return { rows: [{ locked: false }] };
+          if (sql.includes('pg_advisory_unlock')) return { rows: [] };
+          throw new Error(`unexpected query: ${sql}`);
+        },
+      },
+      archiveStore: new InMemoryArchiveStore(),
+      observationStore: new MemoryPropsObjectStore(),
+      researchStore: new MemoryPropsObjectStore(),
+      maxGames: 1,
+    });
+    expect(run).toEqual({
+      status: 'completed',
+      processed: 0,
+      results: [{ gameId: '*', status: 'retry_owned', reason: 'advisory_lock' }],
+      budgets: { candidates: 0, queries: 2, archiveReads: 0, publications: 0 },
+    });
+  });
+
   it('finalizes only the requested game id and still requires a canonical close', async () => {
     const objects = new MemoryPropsObjectStore();
     const missing = await executeHistoricalFinalizer({
@@ -503,7 +566,9 @@ function queryFor(gameId: string, withRun = false) {
   };
 }
 
-async function archivesFor(gameId: string): Promise<InMemoryArchiveStore> {
+async function archivesFor(gameId: string, gameStartTime = '2026-12-15T23:00:00.000Z'): Promise<InMemoryArchiveStore> {
+  const observedAt = new Date(new Date(gameStartTime).getTime() - 12 * 60 * 1000).toISOString();
+  const enqueuedAt = new Date(new Date(gameStartTime).getTime() - 13 * 60 * 1000).toISOString();
   const row: PlayerPropArchiveRow = {
     game_id: gameId,
     source_game_id: Number(gameId),
@@ -520,8 +585,8 @@ async function archivesFor(gameId: string): Promise<InMemoryArchiveStore> {
     odds_american: -110,
     odds_decimal: 1.91,
     implied_probability: 0.52,
-    snapshot_at: '2026-12-15T22:48:00.000Z',
-    game_start_time: '2026-12-15T23:00:00.000Z',
+    snapshot_at: observedAt,
+    game_start_time: gameStartTime,
     source: PLAYER_PROP_SNAPSHOT_SOURCE,
     pull_run_id: 10,
     game_run_id: `10:${gameId}`,
@@ -533,11 +598,11 @@ async function archivesFor(gameId: string): Promise<InMemoryArchiveStore> {
     pullRunId: 10,
     gameId,
     sourceGameId: Number(gameId),
-    gameDate: '2026-12-15',
-    snapshotAt: '2026-12-15T22:48:00.000Z',
-    gameStartTime: '2026-12-15T23:00:00.000Z',
+    gameDate: gameStartTime.slice(0, 10),
+    snapshotAt: observedAt,
+    gameStartTime,
     rows: [row],
-    observation: { observedAt: '2026-12-15T22:48:00.000Z', controllerEnqueuedAt: '2026-12-15T22:47:00.000Z' },
+    observation: { observedAt, controllerEnqueuedAt: enqueuedAt },
   });
   const archives = new InMemoryArchiveStore();
   const written = await writeArchiveObject({ store: archives, key: `pull-${gameId}`, envelope });
