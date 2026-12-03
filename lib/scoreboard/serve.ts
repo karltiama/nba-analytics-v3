@@ -18,7 +18,13 @@ import {
   type StoredTeamRecord,
 } from './contract';
 import { isScoreboardMarketServingEnabled, isScoreboardServingEnabled } from './flags';
-import { overlayConfirmedFinals, type ConfirmedFinalServing } from './analytics-final-serving';
+import {
+  applyAnalyticsRecords,
+  attachCountingBoxes,
+  overlayConfirmedFinals,
+  type ConfirmedFinalServing,
+  type CountingBoxLine,
+} from './analytics-final-serving';
 import { buildScoreboardResponse } from './response';
 import type { ScoreboardStore } from './store';
 
@@ -58,6 +64,10 @@ export async function serveScoreboard(input: {
   store: () => ScoreboardStore;
   /** One date query. Omitted in tests that only exercise the display store. A failure keeps the display rows. */
   loadConfirmedFinals?: (date: string) => Promise<ConfirmedFinalServing[]>;
+  /** One as-of query. When present, its result replaces display records, including after a failed read. */
+  loadAnalyticsRecords?: (date: string) => Promise<StoredTeamRecord[]>;
+  /** One date query of counting lines. A failed read leaves confirmed finals without a box. */
+  loadCountingLines?: (date: string) => Promise<CountingBoxLine[]>;
 }): Promise<ScoreboardHttpResult> {
   const noStore = { 'Cache-Control': 'no-store' };
   const serving = isScoreboardServingEnabled(input.env);
@@ -98,7 +108,7 @@ export async function serveScoreboard(input: {
     // Records are optional too: a read failure keeps the games without them.
     let records: StoredTeamRecord[] | undefined;
     const recordSeasons = [...new Set(games.filter((g) => g.seasonType !== 'preseason').map((g) => g.season))];
-    if (recordSeasons.length > 0) {
+    if (!input.loadAnalyticsRecords && recordSeasons.length > 0) {
       try {
         records = (await Promise.all(recordSeasons.map((s) => store.loadTeamRecords(s, date)))).flat();
       } catch {
@@ -115,9 +125,24 @@ export async function serveScoreboard(input: {
         finals = [];
       }
     }
+    let servedGames = overlayConfirmedFinals(built.games, finals);
+    if (input.loadAnalyticsRecords) {
+      try {
+        servedGames = applyAnalyticsRecords(servedGames, await input.loadAnalyticsRecords(date));
+      } catch {
+        servedGames = applyAnalyticsRecords(servedGames, undefined);
+      }
+    }
+    if (input.loadCountingLines) {
+      try {
+        servedGames = attachCountingBoxes(servedGames, await input.loadCountingLines(date));
+      } catch {
+        servedGames = attachCountingBoxes(servedGames, []);
+      }
+    }
     const body: ScoreboardResponseWithCoverage = {
       ...built,
-      games: overlayConfirmedFinals(built.games, finals),
+      games: servedGames,
       coverage,
     };
     return {

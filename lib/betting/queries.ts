@@ -416,12 +416,13 @@ export async function getTrendingPlayersFromAnalytics(limit: number = 10): Promi
           pgl.points,
           pgl.rebounds,
           pgl.assists,
-          ROW_NUMBER() OVER (PARTITION BY pgl.player_id ORDER BY pgl.game_date DESC NULLS LAST) as rn
+          ROW_NUMBER() OVER (PARTITION BY pgl.player_id ORDER BY g.start_time DESC NULLS LAST, pgl.game_date DESC NULLS LAST, pgl.game_id DESC) as rn
         FROM analytics.player_game_logs pgl
         JOIN analytics.games g ON pgl.game_id = g.game_id
         WHERE g.status = 'Final'
           AND pgl.season = $1
           AND pgl.points IS NOT NULL
+          AND g.start_time <= now()
       ) pgl
       WHERE rn <= 5
       GROUP BY player_id
@@ -608,10 +609,11 @@ export async function getTrendingPlayersStrip(
         SELECT
           pgl.player_id, pgl.points, pgl.rebounds, pgl.assists,
           pgl.three_pointers_made, pgl.pra, pgl.game_date,
-          ROW_NUMBER() OVER (PARTITION BY pgl.player_id ORDER BY pgl.game_date DESC NULLS LAST) AS rn
+          ROW_NUMBER() OVER (PARTITION BY pgl.player_id ORDER BY g.start_time DESC NULLS LAST, pgl.game_date DESC NULLS LAST, pgl.game_id DESC) AS rn
         FROM analytics.player_game_logs pgl
         JOIN analytics.games g ON pgl.game_id = g.game_id
         WHERE g.status = 'Final' AND pgl.season = $1 AND pgl.points IS NOT NULL
+          AND g.start_time <= now()
       ) sub
       WHERE sub.rn <= 5
       GROUP BY sub.player_id

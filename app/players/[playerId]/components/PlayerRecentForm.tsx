@@ -1,18 +1,18 @@
 interface PlayerRecentFormProps {
   recentForm: {
     last_5?: {
-      avg_points?: number;
-      avg_rebounds?: number;
-      avg_assists?: number;
-      fg_pct?: number;
-      avg_minutes?: number;
+      avg_points?: number | null;
+      avg_rebounds?: number | null;
+      avg_assists?: number | null;
+      fg_pct?: number | null;
+      avg_minutes?: number | null;
     };
     last_10?: {
-      avg_points?: number;
-      avg_rebounds?: number;
-      avg_assists?: number;
-      fg_pct?: number;
-      avg_minutes?: number;
+      avg_points?: number | null;
+      avg_rebounds?: number | null;
+      avg_assists?: number | null;
+      fg_pct?: number | null;
+      avg_minutes?: number | null;
     };
   };
   seasonLabel: string;
@@ -29,7 +29,7 @@ export function PlayerRecentForm({ recentForm, seasonLabel }: PlayerRecentFormPr
           Recent Form
         </h2>
         <p className="text-zinc-600 dark:text-zinc-400">
-          No recent BBRef games for {seasonLabel} yet.
+          No current-season games for {seasonLabel} yet.
         </p>
       </div>
     );
