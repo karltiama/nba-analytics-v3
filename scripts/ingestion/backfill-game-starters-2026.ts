@@ -1,143 +1,158 @@
 /**
- * One-off: this season's finished games → analytics.game_starters, from BDL /nba/v1/lineups.
- * Same certification as the postgame starters stage (evaluateStartersStage): exactly 5+5
- * starters, top-level team.id only, canonical identity gate. Post-tip confirmed, never pregame.
- * One GET per game through fetchBdlLive. Skips games that already have starters.
- * No S3 writes. Payloads are cached under reports/trial (gitignored) for review.
+ * Bounded season-2026 starters recovery (M.0B). Restricted writer only.
  *
- *   npx tsx scripts/ingestion/backfill-game-starters-2026.ts                 # dry run
- *   npx tsx scripts/ingestion/backfill-game-starters-2026.ts --execute --i-understand-production-write
+ * Dry run (default) is plan-only: reads the selection and existing rows through the restricted
+ * login, previews storage admission, prints the authorization token. No BDL request, no S3 write,
+ * no reservation, no database write.
+ *
+ *   STARTERS_RECOVERY_DATABASE_URL=<court_context_ingestion login> \
+ *     npx tsx scripts/ingestion/backfill-game-starters-2026.ts --manifest <ids.json> --max-games 1 --max-provider-calls 1
+ *   STARTERS_RECOVERY_DATABASE_URL=... \
+ *     npx tsx scripts/ingestion/backfill-game-starters-2026.ts --et-from 2026-11-05 --et-to 2026-11-07 --max-games 25
+ *
+ * Execute (separate approval; the token is the one the dry run of the same selection printed):
+ *   ... --execute --i-understand-production-write --authorize <token>
+ *
+ * Env. SUPABASE_DB_URL, DATABASE_URL and the app pool are never read.
+ *   STARTERS_RECOVERY_DATABASE_URL  court_context_ingestion login (required)
+ *   NBA_DATA_BUCKET                 archive bucket (bound into the token; execute writes there)
+ *   NBA_RAW_PREFIX                  optional, default "raw" (bound into the token)
+ *   execute only: BALLDONTLIE_API_KEY, STORAGE_RESERVATION_TABLE, BDL_RATE_LIMIT_BACKEND=dynamodb,
+ *                 BDL_RATE_LIMIT_TABLE, AWS credentials, DATA_MODE=live_api
+ *   optional: --max-runtime-seconds (default 900, max 1800; part of the authorization token)
  */
 import 'dotenv/config';
-import { mkdirSync, writeFileSync } from 'node:fs';
-import pool from '@/lib/db';
-import { evaluateStartersStage } from '@/lib/postgame/starters-stage';
-import { fetchBdlLineupsForGame } from '@/lib/postgame/starters-provider';
-import { GAME_STARTERS_DELETE_FOR_GAME_SQL, GAME_STARTERS_UPSERT_SQL } from '@/lib/postgame/writes';
-import { extractStarterCandidatesFromArchive } from '@/lib/archive/game-starters-from-lineups';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
+import type { PoolClient } from 'pg';
+import { S3AcqArchiveStore } from '@/lib/acquisition/s3-store';
 import { loadPartialIdentityIndex, type SqlQuery } from '@/lib/identity/player-identity-store';
+import { createClusterMeasurementPgLeasor } from '@/lib/ops/cluster-measurement-pg';
+import { MemoryStorageReservationStore, type StorageReservationStore } from '@/lib/ops/storage-admission';
+import { createDynamoStorageReservationStore, STORAGE_RESERVATION_TABLE_NAME } from '@/lib/ops/storage-reservation-dynamo';
+import {
+  buildStartersRecoveryPlan,
+  loadGameIdManifest,
+  measureStartersRecoveryCluster,
+  parseStartersRecoveryArgv,
+  runStartersRecovery,
+  STARTERS_RECOVERY_TARGET_ROLE,
+  StartersRecoveryPlanError,
+  type StartersRecoverySql,
+  type StartersRecoverySummary,
+} from '@/lib/postgame/starters-recovery';
+import { createLambdaPgPool } from '@/lib/runtime/lambda-pg-pool';
 
-const SEASON = '2026';
-const SOURCE = 'bdl_lineups_api_2026';
-const OUT_DIR = 'reports/trial';
-const OUT_JSON = `${OUT_DIR}/game-starters-2026-backfill.json`;
+const OUT_DIR = path.join('reports', 'trial', 'starters-recovery');
+const LOGIN = new RegExp(`^${STARTERS_RECOVERY_TARGET_ROLE}(\\.[A-Za-z0-9]+)?$`);
 
-type GameRow = { game_id: string; season: string; home_team_id: string; away_team_id: string; start_time: string };
-
-async function main() {
-  const argv = process.argv.slice(2);
-  const execute = argv.includes('--execute');
-  if (execute && !argv.includes('--i-understand-production-write')) {
-    throw new Error('Safety stop: --execute requires --i-understand-production-write');
+/** Refuses before connecting: wrong login name, or anything that looks like a privileged URL. */
+export function assertRecoveryDatabaseUrl(raw: string | undefined): string {
+  const url = (raw ?? '').trim();
+  if (!url) throw new StartersRecoveryPlanError('STARTERS_RECOVERY_DATABASE_URL is required (court_context_ingestion login)');
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    throw new StartersRecoveryPlanError('STARTERS_RECOVERY_DATABASE_URL is not a URL');
   }
-  const key = (process.env.BALLDONTLIE_API_KEY ?? process.env.BALDONTLIE_API_KEY ?? '').trim();
-  if (!key) throw new Error('BALLDONTLIE_API_KEY required');
-
-  const games = (
-    await pool.query<GameRow>(
-      `select g.game_id, g.season, g.home_team_id, g.away_team_id, g.start_time::text
-         from analytics.games g
-        where g.season = $1
-          and g.status = 'Final'
-          and not exists (select 1 from analytics.game_starters s where s.game_id = g.game_id)
-        order by g.start_time, g.game_id`,
-      [SEASON]
-    )
-  ).rows;
-
-  const payloads = new Map<string, { httpStatus: number | null; payload: unknown }>();
-  let consecutiveRefused = 0;
-  for (const g of games) {
-    const fetched = await fetchBdlLineupsForGame(g.game_id, key);
-    if (fetched.httpStatus == null) {
-      throw new Error('Safety stop: live BDL HTTP is disabled in this environment (DATA_MODE / OFFSEASON_MODE / CRON_DRY_RUN).');
-    }
-    payloads.set(g.game_id, { httpStatus: fetched.httpStatus, payload: fetched.payload });
-    consecutiveRefused = fetched.httpStatus === 429 || fetched.httpStatus === 0 ? consecutiveRefused + 1 : 0;
-    if (consecutiveRefused >= 3) {
-      throw new Error(`Safety stop: ${consecutiveRefused} BDL refusals in a row (last http ${fetched.httpStatus}, game ${g.game_id}). No writes.`);
-    }
+  if (!/^postgres(ql)?:$/.test(parsed.protocol)) throw new StartersRecoveryPlanError('STARTERS_RECOVERY_DATABASE_URL must be postgres://');
+  const user = decodeURIComponent(parsed.username);
+  if (!LOGIN.test(user)) {
+    throw new StartersRecoveryPlanError(`STARTERS_RECOVERY_DATABASE_URL must log in as ${STARTERS_RECOVERY_TARGET_ROLE}; no privileged fallback`);
   }
-
-  const providerIds = [...payloads.entries()].flatMap(([gameId, p]) =>
-    extractStarterCandidatesFromArchive(gameId, p.payload, SEASON).starterCandidates.map((r) => r.playerId)
-  );
-  const sqlQuery: SqlQuery = (text, params) => pool.query(text, params);
-  const identityIndex = await loadPartialIdentityIndex(sqlQuery, 'balldontlie', providerIds);
-  const observedAt = new Date().toISOString();
-
-  const results = games.map((g) => {
-    const p = payloads.get(g.game_id)!;
-    const r = evaluateStartersStage({
-      game: { gameId: g.game_id, season: g.season, homeTeamId: g.home_team_id, awayTeamId: g.away_team_id },
-      payload: p.payload,
-      httpStatus: p.httpStatus,
-      identityIndex,
-      observedAt,
-      attempt: 1,
-      maxAttempts: 1,
-    });
-    return { game: g, result: r, writes: r.writes.map((w) => ({ ...w, season: g.season, source: SOURCE })) };
-  });
-
-  const ready = results.filter((r) => r.result.status === 'READY');
-  const notReady = results
-    .filter((r) => r.result.status !== 'READY')
-    .map((r) => ({ gameId: r.game.game_id, start: r.game.start_time, status: r.result.status, reason: r.result.reasonCode, http: r.result.httpStatus, starters: r.result.inputCount }));
-
-  let rowsWritten = 0;
-  if (execute) {
-    for (const r of ready) {
-      const client = await pool.connect();
-      try {
-        await client.query('begin');
-        await client.query(GAME_STARTERS_DELETE_FOR_GAME_SQL, [r.game.game_id, r.game.season]);
-        const res = await client.query(GAME_STARTERS_UPSERT_SQL, [
-          r.writes.map((w) => w.gameId),
-          r.writes.map((w) => w.teamId),
-          r.writes.map((w) => w.playerId),
-          r.writes.map((w) => w.position),
-          r.writes.map((w) => w.season),
-          r.writes.map((w) => w.source),
-        ]);
-        await client.query('commit');
-        rowsWritten += res.rowCount ?? 0;
-      } catch (err) {
-        await client.query('rollback');
-        throw err;
-      } finally {
-        client.release();
-      }
-    }
-  }
-
-  const summary = {
-    generatedAt: observedAt,
-    dryRun: !execute,
-    season: SEASON,
-    source: SOURCE,
-    candidateGames: games.length,
-    bdlRequests: payloads.size,
-    readyGames: ready.length,
-    readyRows: ready.reduce((n, r) => n + r.writes.length, 0),
-    identitySkipped: results.reduce((n, r) => n + r.result.identitySkipped, 0),
-    notReady,
-    rowsWritten,
-  };
-  mkdirSync(OUT_DIR, { recursive: true });
-  writeFileSync(OUT_JSON, JSON.stringify(summary, null, 2) + '\n');
-  writeFileSync(
-    `${OUT_DIR}/game-starters-2026-payloads.json`,
-    JSON.stringify(Object.fromEntries(payloads), null, 0) + '\n'
-  );
-  console.log(JSON.stringify(summary, null, 2));
+  return url;
 }
 
-main()
-  .catch((err) => {
-    console.error(err instanceof Error ? err.message : err);
-    process.exitCode = 1;
-  })
-  .finally(async () => {
-    await pool.end().catch(() => undefined);
+function exitCodeFor(summary: StartersRecoverySummary): number {
+  const bad = new Set(['fail_partial', 'fail_closed', 'archive_failed', 'admission_denied', 'blocked']);
+  if (summary.stopped || summary.outcomes.some((o) => bad.has(o.action))) return 2;
+  return 0;
+}
+
+async function main(): Promise<void> {
+  const args = parseStartersRecoveryArgv(process.argv.slice(2));
+  const ids = [...args.gameIds];
+  if (args.manifestPath) ids.push(...loadGameIdManifest(readFileSync(args.manifestPath, 'utf8')));
+  const plan = buildStartersRecoveryPlan({
+    execute: args.execute,
+    acknowledged: args.acknowledged,
+    authorizeToken: args.authorizeToken,
+    gameIds: ids.length > 0 ? ids : null,
+    etFrom: args.etFrom,
+    etTo: args.etTo,
+    maxGames: args.maxGames,
+    maxProviderCalls: args.maxProviderCalls,
+    maxRuntimeSeconds: args.maxRuntimeSeconds,
+    rawPrefix: process.env.NBA_RAW_PREFIX ?? null,
+    archiveTarget: process.env.NBA_DATA_BUCKET ?? null,
   });
+  const url = assertRecoveryDatabaseUrl(process.env.STARTERS_RECOVERY_DATABASE_URL);
+
+  let reservations: StorageReservationStore = new MemoryStorageReservationStore();
+  if (!plan.dryRun) {
+    if ((process.env.STORAGE_RESERVATION_TABLE ?? '').trim() !== STORAGE_RESERVATION_TABLE_NAME) {
+      throw new StartersRecoveryPlanError(`STORAGE_RESERVATION_TABLE must be ${STORAGE_RESERVATION_TABLE_NAME} for --execute (shared admission ledger)`);
+    }
+    reservations = createDynamoStorageReservationStore(new DynamoDBClient({}), STORAGE_RESERVATION_TABLE_NAME);
+    // The shared limiter coordinates with the Lambdas that also call BDL. A private one would not.
+    if ((process.env.BDL_RATE_LIMIT_BACKEND ?? '').trim() !== 'dynamodb' || !(process.env.BDL_RATE_LIMIT_TABLE ?? '').trim()) {
+      throw new StartersRecoveryPlanError('execute requires the shared BDL limiter: BDL_RATE_LIMIT_BACKEND=dynamodb and BDL_RATE_LIMIT_TABLE');
+    }
+  }
+  const archiveStore = plan.dryRun ? null : new S3AcqArchiveStore({ bucket: plan.archiveTarget! });
+  const apiKey = plan.dryRun ? null : (process.env.BALLDONTLIE_API_KEY ?? process.env.BALDONTLIE_API_KEY ?? '').trim() || null;
+
+  // One writer connection for reads and the write transactions; one separate connection for measurement.
+  const writerPool = createLambdaPgPool({ SUPABASE_DB_URL: url, DB_STATEMENT_TIMEOUT_MS: process.env.DB_STATEMENT_TIMEOUT_MS });
+  const measurePool = createLambdaPgPool({ SUPABASE_DB_URL: url });
+  let client: PoolClient | null = null;
+  try {
+    client = await writerPool.connect();
+    const c = client;
+    const sql: StartersRecoverySql = {
+      query: async (text, params) => {
+        const r = await c.query(text, params);
+        return { rows: r.rows, rowCount: r.rowCount };
+      },
+      writeQuery: async (text, params) => {
+        const r = await c.query(text, params);
+        return { rows: r.rows, rowCount: r.rowCount };
+      },
+      beginWrite: async () => void (await c.query('begin')),
+      commitWrite: async () => void (await c.query('commit')),
+      rollbackWrite: async () => void (await c.query('rollback')),
+    };
+    const identityQuery: SqlQuery = async (text, params) => c.query(text, params);
+    const leasor = createClusterMeasurementPgLeasor(measurePool);
+    const summary = await runStartersRecovery(plan, {
+      sql,
+      archiveStore,
+      reservations,
+      measure: () => measureStartersRecoveryCluster(leasor, () => new Date()),
+      resolveIdentityIndex: (providerIds) => loadPartialIdentityIndex(identityQuery, 'balldontlie', providerIds),
+      apiKey,
+      now: () => new Date(),
+      env: process.env,
+    });
+    mkdirSync(OUT_DIR, { recursive: true });
+    const out = path.join(OUT_DIR, `${summary.dryRun ? 'dry-run' : 'execute'}-${plan.pullRunId}.json`);
+    writeFileSync(out, JSON.stringify(summary, null, 2) + '\n');
+    console.log(JSON.stringify(summary, null, 2));
+    console.error(`\n${summary.dryRun ? 'DRY RUN (no provider, S3 or database writes)' : 'EXECUTE'} games=${summary.candidateGames} toAcquire=${summary.gamesToAcquire} written=${summary.rowsWritten} report=${out}`);
+    if (summary.dryRun) console.error(`authorization: ${summary.authorization}`);
+    process.exitCode = exitCodeFor(summary);
+  } finally {
+    client?.release();
+    await writerPool.end().catch(() => undefined);
+    await measurePool.end().catch(() => undefined);
+  }
+}
+
+if (process.argv[1] && /backfill-game-starters-2026\.ts$/.test(process.argv[1])) {
+  main().catch((err) => {
+    console.error(err instanceof Error ? `${err.name}: ${err.message}` : err);
+    process.exitCode = 1;
+  });
+}
