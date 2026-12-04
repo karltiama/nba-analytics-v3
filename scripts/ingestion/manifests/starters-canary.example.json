@@ -1,0 +1,4 @@
+{
+  "gameIds": ["REPLACE_WITH_ONE_MISSING_FINAL_GAME_ID"],
+  "notes": "M.0B one-game canary. Fill from the canary dry run (--et-from 2026-11-05 --et-to 2026-11-05 --max-games 1). Dry-run this manifest, review it, then execute only with that dry run's --authorize token and a separate approval."
+}

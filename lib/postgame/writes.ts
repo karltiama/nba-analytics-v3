@@ -64,6 +64,42 @@ export const GAME_STARTERS_UPSERT_SQL = `
      or analytics.game_starters.source is distinct from excluded.source
 `;
 
+/**
+ * Missing-game recovery only. No ON CONFLICT update/delete.
+ * Caller must preflight: 0 existing rows → insert 10; 10 → skip; 1–9 → fail closed.
+ */
+export const GAME_STARTERS_INSERT_ONLY_SQL = `
+  insert into analytics.game_starters (
+    game_id, team_id, player_id, position, season, source
+  )
+  select * from unnest(
+    $1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[]
+  ) as t(game_id, team_id, player_id, position, season, source)
+`;
+
+export const GAME_STARTERS_EXISTING_COUNT_SQL = `
+  select count(*)::int as n
+    from analytics.game_starters
+   where game_id = $1
+     and season = $2
+`;
+
+/** One read for a whole recovery batch: rows already stored per game. Absent game → 0. */
+export const GAME_STARTERS_EXISTING_COUNTS_SQL = `
+  select game_id, count(*)::int as n
+    from analytics.game_starters
+   where season = $1
+     and game_id = any($2::text[])
+   group by game_id
+`;
+
+/**
+ * Serializes concurrent recovery attempts for one game inside the write transaction.
+ * Transaction-scoped; released at commit or rollback. Needs no table privilege.
+ */
+export const GAME_STARTERS_RECOVERY_LOCK_SQL = `
+  select pg_advisory_xact_lock(hashtextextended('analytics.game_starters:' || $1::text, 0))
+`;
 export const LINEUPS_RAW_ARCHIVE_ENTITY = 'lineups';
 
 export function lineupsRawArchiveKey(input: {
