@@ -634,7 +634,9 @@ describe('Market card and wiring regressions', () => {
     expect(dash).not.toContain('todaysGamesUnavailableCopy');
     expect(read('lib/scoreboard/empty-state.ts')).toContain('todaysGamesUnavailableCopy');
     expect(dash).not.toContain('/api/betting/games');
-    expect(dash).toContain('grid-cols-1 md:grid-cols-2 lg:grid-cols-3');
+    expect(dash).toContain(
+      'grid-cols-[repeat(auto-fill,minmax(max(min(340px,100%),calc((100%-3rem)/4)),1fr))]'
+    );
     expect(dash.match(/setInterval/g)).toBeNull();
     expect(dash.match(/setTimeout/g)).toHaveLength(7);
     expect(dash).toContain('cardContextApiUrl');

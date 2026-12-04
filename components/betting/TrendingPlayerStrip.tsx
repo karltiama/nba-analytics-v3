@@ -85,13 +85,7 @@ function PlayerHeadshot({ nbaId, name }: { nbaId: string | null; name: string })
 }
 
 function getBadge(player: StripPlayer, stat: TrendingStat): { label: string; color: string } | null {
-  const score = player.trend_score;
   const t = player.trends;
-
-  // Season-wide L5 vs season average — not a tonight-slate "HOT" claim.
-  if (player.season_avg > 0 && score / player.season_avg >= 0.20) {
-    return { label: 'L5 trend', color: '#ff6b35' };
-  }
 
   // Secondary badges for other stats trending up alongside the primary
   const secondaryThreshold = 1.5;
@@ -154,7 +148,7 @@ function TrendingCard({
               {player.next_opponent_abbr && (
                 <>
                   <span className="text-[#DCE9EA]" aria-hidden>·</span>
-                  <span className="type-metadata">vs {player.next_opponent_abbr}</span>
+                  <span className="type-metadata">Next vs {player.next_opponent_abbr}</span>
                 </>
               )}
             </div>

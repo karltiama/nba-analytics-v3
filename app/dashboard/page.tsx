@@ -5,24 +5,18 @@ import { useSearchParams, useRouter } from 'next/navigation';
 import Link from 'next/link';
 import {
   GameCard,
-  AIInsightPanel,
-  BettingInsights,
   FilterBar,
   getTodayET,
   getDateLabel,
   TrendingPlayerStrip,
   UnauthorizedPanel,
   type Game,
-  type Insight,
   type SortOption,
 } from '@/components/betting';
 import { GettingStartedChecklist } from '@/components/onboarding/GettingStartedChecklist';
 import { BetFeed } from '@/components/feed/BetFeed';
 import { ExistingUserPrompt } from '@/components/onboarding/ProductTourDialog';
-import {
-  GameCardSkeleton,
-  BettingInsightsSkeleton,
-} from '@/components/betting/skeletons';
+import { GameCardSkeleton } from '@/components/betting/skeletons';
 import { filterSlateGames } from '@/lib/betting/slate-filters';
 import { parseSlateDate } from '@/lib/pregame-matchup/href';
 import { useScoreboard } from '@/lib/scoreboard/use-scoreboard';
@@ -51,6 +45,10 @@ import {
 import { acceptsStoredOdds, applyStoredOdds } from '@/lib/dashboard/stored-odds';
 import { scoreboardPollDelayMs } from '@/lib/scoreboard/client';
 
+/** Container-sized game grid: ~340px min card, max 4 cols (D3). */
+const GAMES_GRID_CLASS =
+  'grid grid-cols-[repeat(auto-fill,minmax(max(min(340px,100%),calc((100%-3rem)/4)),1fr))] gap-4';
+
 type PageProps = {
   params?: Promise<Record<string, string | string[]>>;
   searchParams?: Promise<Record<string, string | string[] | undefined>>;
@@ -70,11 +68,6 @@ export default function BettingDashboard(props: PageProps) {
   const [todayEt, setTodayEt] = useState(() => getTodayET());
   const [previewGames, setPreviewGames] = useState<Game[] | null>(null);
   const [previewState, setPreviewState] = useState<'idle' | 'loading' | 'ready' | 'empty' | 'error'>('idle');
-  const [slateSummary, setSlateSummary] = useState<string | null>(null);
-  const [slateSummaryHint, setSlateSummaryHint] = useState<string | null>(null);
-  const [slateEntitlementRequired, setSlateEntitlementRequired] = useState(false);
-  const [slateBriefingEligible, setSlateBriefingEligible] = useState(false);
-  const [slateSummaryLoading, setSlateSummaryLoading] = useState(true);
 
   const selectedDate = useMemo(
     () => parseSlateDate(searchParams.get('date')) ?? getTodayET(),
@@ -123,9 +116,6 @@ export default function BettingDashboard(props: PageProps) {
 
   const insightsQuery = useBettingInsights();
   const unauthorized = isInsightsUnauthorized(insightsQuery.error);
-  const insights: Insight[] = insightsQuery.data?.insights ?? [];
-  const widgets = (insightsQuery.data?.widgets ?? []) as any[];
-  const loadingInsights = insightsQuery.isPending && !insightsQuery.data;
 
   useEffect(() => {
     let cancelled = false;
@@ -145,60 +135,6 @@ export default function BettingDashboard(props: PageProps) {
       cancelled = true;
     };
   }, []);
-
-  useEffect(() => {
-    const ac = new AbortController();
-    setSlateSummaryLoading(true);
-    setSlateSummaryHint(null);
-    setSlateEntitlementRequired(false);
-
-    (async () => {
-      try {
-        const res = await fetch(
-          `/api/betting/ai-slate-insights?date=${encodeURIComponent(selectedDate)}`,
-          { signal: ac.signal }
-        );
-        const data = await res.json();
-        if (data.error === 'ENTITLEMENT_REQUIRED' || res.status === 403) {
-          setSlateSummary(null);
-          setSlateBriefingEligible(false);
-          setSlateEntitlementRequired(true);
-          setSlateSummaryHint(null);
-        } else if (data.eligible === false || data.code === 'OFFSEASON' || data.code === 'NO_SLATE') {
-          setSlateSummary(null);
-          setSlateBriefingEligible(false);
-          setSlateEntitlementRequired(false);
-          setSlateSummaryHint(
-            typeof data.message === 'string' ? data.message : 'Briefing unavailable during offseason'
-          );
-        } else if (data.summary && typeof data.summary === 'string') {
-          setSlateSummary(data.summary);
-          setSlateBriefingEligible(true);
-          setSlateSummaryHint(null);
-        } else {
-          setSlateSummary(null);
-          setSlateBriefingEligible(false);
-          setSlateSummaryHint(
-            typeof data.message === 'string'
-              ? data.message
-              : data.code === 'NO_OPENAI_KEY'
-                ? 'Slate briefing is unavailable right now.'
-                : data.code === 'OPENAI_ERROR'
-                  ? 'Could not load the slate briefing. Try again later.'
-                  : 'Summary unavailable.'
-          );
-        }
-      } catch (e) {
-        if (e instanceof DOMException && e.name === 'AbortError') return;
-        setSlateSummary(null);
-        setSlateSummaryHint('Could not load slate summary.');
-      } finally {
-        if (!ac.signal.aborted) setSlateSummaryLoading(false);
-      }
-    })();
-
-    return () => ac.abort();
-  }, [selectedDate]);
 
   useEffect(() => {
     const onVisible = () => {
@@ -406,159 +342,136 @@ export default function BettingDashboard(props: PageProps) {
 
   return (
     <main className="max-w-[1800px] mx-auto px-4 sm:px-6 lg:px-8 pb-6">
-      <div className="flex flex-col xl:flex-row gap-6">
-        <div className="flex-1 min-w-0 pt-8 space-y-6">
-          <ExistingUserPrompt />
-          <GettingStartedChecklist />
-          <FilterBar
-            searchValue={searchValue}
-            onSearchChange={setSearchValue}
-            sortBy={sortBy}
-            onSortChange={setSortBy}
-            showFavoritesOnly={showFavoritesOnly}
-            onFavoritesToggle={() => setShowFavoritesOnly(!showFavoritesOnly)}
-            showCloseMatchups={showCloseMatchups}
-            onCloseMatchupsToggle={() => setShowCloseMatchups(!showCloseMatchups)}
-            selectedDate={selectedDate}
-            onDateChange={handleDateChange}
-          />
+      <div className="pt-8 space-y-6">
+        <ExistingUserPrompt />
+        <GettingStartedChecklist />
+        <FilterBar
+          searchValue={searchValue}
+          onSearchChange={setSearchValue}
+          sortBy={sortBy}
+          onSortChange={setSortBy}
+          showFavoritesOnly={showFavoritesOnly}
+          onFavoritesToggle={() => setShowFavoritesOnly(!showFavoritesOnly)}
+          showCloseMatchups={showCloseMatchups}
+          onCloseMatchupsToggle={() => setShowCloseMatchups(!showCloseMatchups)}
+          selectedDate={selectedDate}
+          onDateChange={handleDateChange}
+        />
 
-          {unauthorized && (
-            <UnauthorizedPanel onRetry={() => void insightsQuery.refetch()} />
-          )}
+        {unauthorized && (
+          <UnauthorizedPanel onRetry={() => void insightsQuery.refetch()} />
+        )}
 
-          <TrendingPlayerStrip />
-
-          <section>
-            <div className="flex items-center justify-between mb-4">
-              <div>
-                <h2 className="type-section-heading text-[#063f46]">{gamesSectionTitle}</h2>
-                {previewActive ? (
-                  <p className="type-body text-cc-secondary mt-1" data-opening-night-date>
-                    {OPENING_NIGHT_DATE_LABEL}
-                  </p>
-                ) : null}
-              </div>
-              <span className="type-metadata">
-                {scoreboardAvailability === 'loading' || previewPending
-                  ? 'Loading...'
-                  : scoreboardRefreshing
-                    ? 'Updating…'
-                    : previewActive && previewState === 'error'
-                      ? 'Unavailable'
-                      : previewActive
-                        ? `${sortedGames.length} games`
-                        : todaysGamesCountLabel({
-                            shown: sortedGames.length,
-                            total: slateGames.length,
-                            view: emptyView,
-                          })}
-              </span>
+        <section>
+          <div className="flex items-center justify-between mb-4">
+            <div>
+              <h2 className="type-section-heading text-[#063f46]">{gamesSectionTitle}</h2>
+              {previewActive ? (
+                <p className="type-body text-cc-secondary mt-1" data-opening-night-date>
+                  {OPENING_NIGHT_DATE_LABEL}
+                </p>
+              ) : null}
             </div>
-            {previewActive && !previewPending && previewState !== 'error' ? (
-              <p className="type-secondary mb-3 text-cc-secondary" data-opening-night-notice>
-                {OPENING_NIGHT_SECTION_NOTICE}
-              </p>
-            ) : null}
-
-            {scoreboardAvailability === 'error' && sortedGames.length > 0 ? (
-              <p className="type-secondary mb-3 text-amber-700" data-scoreboard-refresh="failed">
-                Showing the last scoreboard update. A refresh failed.
-              </p>
-            ) : null}
-
-            {scoreboardAvailability === 'loading' || previewPending ? (
-              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-                {[...Array(6)].map((_, i) => (
-                  <GameCardSkeleton key={i} />
-                ))}
-              </div>
-            ) : previewActive && previewState === 'error' ? (
-              <div className="bg-white border border-[#DCE9EA] rounded-2xl shadow-sm p-8 text-center">
-                <p className="type-section-heading text-[#063f46]" data-opening-night-error>
-                  {OPENING_NIGHT_ERROR_COPY}
-                </p>
-              </div>
-            ) : previewActive && previewState === 'empty' ? (
-              <div className="bg-white border border-[#DCE9EA] rounded-2xl shadow-sm p-8 text-center">
-                <p className="type-section-heading text-[#063f46]" data-opening-night-empty>
-                  {OPENING_NIGHT_EMPTY_COPY}
-                </p>
-              </div>
-            ) : sortedGames.length === 0 ? (
-              <div className="bg-white border border-[#DCE9EA] rounded-2xl shadow-sm p-8 text-center">
-                <p className="type-section-heading text-[#063f46]" data-slate-empty>
-                  {emptyView?.message}
-                </p>
-                {emptyView?.showResearchLinks ? (
-                  <p className="type-body mt-2 text-cc-secondary">
-                    You can still research historical props or open a parlay workspace.
-                  </p>
-                ) : null}
-                {emptyView?.showResearchLinks ? (
-                  <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
-                    <Link
-                      href="/betting/props-explorer"
-                      className="type-interactive inline-flex min-h-[44px] items-center justify-center rounded-xl border border-[#075B5C] px-4 text-[#075B5C] hover:bg-[#55ddb1]/20"
-                    >
-                      Explore Props
-                    </Link>
-                    <Link
-                      href="/parlay-workspace"
-                      className="type-interactive inline-flex min-h-[44px] items-center justify-center rounded-xl border border-[#DCE9EA] px-4 text-[#063f46] hover:bg-[#f7f9f7]"
-                    >
-                      Open Workspace
-                    </Link>
-                  </div>
-                ) : null}
-                {emptyView?.showClearFilters ? (
-                  <button
-                    type="button"
-                    className="type-interactive mt-4 inline-flex min-h-[44px] items-center justify-center rounded-xl border border-[#075B5C] px-4 text-[#075B5C] hover:bg-[#55ddb1]/20"
-                    onClick={() => {
-                      setSearchValue('');
-                      setShowFavoritesOnly(false);
-                      setShowCloseMatchups(false);
-                    }}
-                  >
-                    Clear filters
-                  </button>
-                ) : null}
-              </div>
-            ) : (
-              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-                {sortedGames.map((game, index) => (
-                  <div key={game.id} className="slide-up h-full" style={{ animationDelay: `${index * 50}ms` }}>
-                    <GameCard game={game} researchDate={selectedDate} presentation="scoreboard" />
-                  </div>
-                ))}
-              </div>
-            )}
-          </section>
-
-          {previewActive ? null : <BetFeed date={selectedDate} />}
-
-          <section>
-            {loadingInsights ? (
-              <BettingInsightsSkeleton />
-            ) : widgets.length > 0 ? (
-              <BettingInsights widgets={widgets} />
-            ) : null}
-          </section>
-        </div>
-
-        <aside className="w-full xl:w-80 shrink-0">
-          <div className="sticky top-16 pt-8 pb-6">
-            <AIInsightPanel
-              insights={insights}
-              slateSummary={slateSummary}
-              slateSummaryLoading={slateSummaryLoading}
-              slateSummaryHint={slateSummaryHint}
-              slateEntitlementRequired={slateEntitlementRequired}
-              briefingEligible={slateBriefingEligible}
-            />
+            <span className="type-metadata">
+              {scoreboardAvailability === 'loading' || previewPending
+                ? 'Loading...'
+                : scoreboardRefreshing
+                  ? 'Updating…'
+                  : previewActive && previewState === 'error'
+                    ? 'Unavailable'
+                    : previewActive
+                      ? `${sortedGames.length} games`
+                      : todaysGamesCountLabel({
+                          shown: sortedGames.length,
+                          total: slateGames.length,
+                          view: emptyView,
+                        })}
+            </span>
           </div>
-        </aside>
+          {previewActive && !previewPending && previewState !== 'error' ? (
+            <p className="type-secondary mb-3 text-cc-secondary" data-opening-night-notice>
+              {OPENING_NIGHT_SECTION_NOTICE}
+            </p>
+          ) : null}
+
+          {scoreboardAvailability === 'error' && sortedGames.length > 0 ? (
+            <p className="type-secondary mb-3 text-amber-700" data-scoreboard-refresh="failed">
+              Showing the last scoreboard update. A refresh failed.
+            </p>
+          ) : null}
+
+          {scoreboardAvailability === 'loading' || previewPending ? (
+            <div className={GAMES_GRID_CLASS}>
+              {[...Array(6)].map((_, i) => (
+                <GameCardSkeleton key={i} />
+              ))}
+            </div>
+          ) : previewActive && previewState === 'error' ? (
+            <div className="bg-white border border-[#DCE9EA] rounded-2xl shadow-sm p-8 text-center">
+              <p className="type-section-heading text-[#063f46]" data-opening-night-error>
+                {OPENING_NIGHT_ERROR_COPY}
+              </p>
+            </div>
+          ) : previewActive && previewState === 'empty' ? (
+            <div className="bg-white border border-[#DCE9EA] rounded-2xl shadow-sm p-8 text-center">
+              <p className="type-section-heading text-[#063f46]" data-opening-night-empty>
+                {OPENING_NIGHT_EMPTY_COPY}
+              </p>
+            </div>
+          ) : sortedGames.length === 0 ? (
+            <div className="bg-white border border-[#DCE9EA] rounded-2xl shadow-sm p-8 text-center">
+              <p className="type-section-heading text-[#063f46]" data-slate-empty>
+                {emptyView?.message}
+              </p>
+              {emptyView?.showResearchLinks ? (
+                <p className="type-body mt-2 text-cc-secondary">
+                  You can still research historical props or open a parlay workspace.
+                </p>
+              ) : null}
+              {emptyView?.showResearchLinks ? (
+                <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+                  <Link
+                    href="/betting/props-explorer"
+                    className="type-interactive inline-flex min-h-[44px] items-center justify-center rounded-xl border border-[#075B5C] px-4 text-[#075B5C] hover:bg-[#55ddb1]/20"
+                  >
+                    Explore Props
+                  </Link>
+                  <Link
+                    href="/parlay-workspace"
+                    className="type-interactive inline-flex min-h-[44px] items-center justify-center rounded-xl border border-[#DCE9EA] px-4 text-[#063f46] hover:bg-[#f7f9f7]"
+                  >
+                    Open Workspace
+                  </Link>
+                </div>
+              ) : null}
+              {emptyView?.showClearFilters ? (
+                <button
+                  type="button"
+                  className="type-interactive mt-4 inline-flex min-h-[44px] items-center justify-center rounded-xl border border-[#075B5C] px-4 text-[#075B5C] hover:bg-[#55ddb1]/20"
+                  onClick={() => {
+                    setSearchValue('');
+                    setShowFavoritesOnly(false);
+                    setShowCloseMatchups(false);
+                  }}
+                >
+                  Clear filters
+                </button>
+              ) : null}
+            </div>
+          ) : (
+            <div className={GAMES_GRID_CLASS}>
+              {sortedGames.map((game, index) => (
+                <div key={game.id} className="slide-up h-full" style={{ animationDelay: `${index * 50}ms` }}>
+                  <GameCard game={game} researchDate={selectedDate} presentation="scoreboard" />
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+
+        <TrendingPlayerStrip />
+
+        {previewActive ? null : <BetFeed date={selectedDate} />}
       </div>
     </main>
   );
