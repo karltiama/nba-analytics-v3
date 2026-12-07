@@ -320,11 +320,13 @@ function InjuryColumn({
             return (
               <span
                 key={`${team.abbr}-${player.name}-${index}`}
-                className={`inline-flex max-w-full flex-wrap items-baseline gap-x-1 rounded-xl border px-1.5 py-0.5 ${chip.className}`}
+                className={`inline-flex max-w-full flex-wrap items-baseline gap-x-1 rounded-xl border py-0.5 ${player.name.length > 10 ? 'px-1' : 'px-1.5'} ${chip.className}`}
                 data-injury-status={player.status}
                 title={`${player.name} · ${chip.label}`}
               >
-                <span className="type-interactive min-w-0 break-words">{player.name}</span>
+                <span className={`type-interactive min-w-0 break-words ${player.name.length > 10 ? 'tracking-tight' : ''}`}>
+                  {player.name}
+                </span>
                 <span className="type-badge shrink-0">{chip.label}</span>
               </span>
             );
