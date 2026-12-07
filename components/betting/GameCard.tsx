@@ -382,16 +382,15 @@ function injuryTeamFor(
 /** Middle column: days of rest facing each other, away on the left. */
 function RestColumn({ rest, schedule }: { rest: CardRestTeams | null; schedule: string | null }) {
   return (
-    <div className="flex flex-col items-center gap-1 px-1" data-card-schedule title={schedule ?? undefined}>
-      <span className="type-metadata">Rest</span>
+    <div className="flex flex-col items-center gap-1" data-card-schedule title={schedule ?? undefined}>
+      <span className="type-metadata whitespace-nowrap">Rest days</span>
       {rest ? (
         <>
-          <div className="flex items-start gap-2" aria-hidden>
+          <div className="flex items-start gap-3" aria-hidden>
             <div className="flex flex-col items-center gap-0.5" data-rest-side="away">
               <RestValue rest={rest.away} />
               <RestFlag rest={rest.away} />
             </div>
-            <span className="type-metadata pt-1">days</span>
             <div className="flex flex-col items-center gap-0.5" data-rest-side="home">
               <RestValue rest={rest.home} />
               <RestFlag rest={rest.home} />
@@ -734,7 +733,7 @@ export function GameCard({
             <div className="mt-2 min-h-[96px]" data-card-context-body>
               {pregameLines ? (
                 <>
-                  <div className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-start gap-2" data-card-context-columns>
+                  <div className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-start gap-1.5" data-card-context-columns>
                     <InjuryColumn
                       side="away"
                       status={pregameLines.injuryStatus ?? 'unavailable'}
