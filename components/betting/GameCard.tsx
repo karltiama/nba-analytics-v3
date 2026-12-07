@@ -320,11 +320,11 @@ function InjuryColumn({
             return (
               <span
                 key={`${team.abbr}-${player.name}-${index}`}
-                className={`inline-flex max-w-full items-baseline gap-1 rounded-full border px-2 py-0.5 ${chip.className}`}
+                className={`inline-flex max-w-full flex-wrap items-baseline gap-x-1 rounded-xl border px-1.5 py-0.5 ${chip.className}`}
                 data-injury-status={player.status}
                 title={`${player.name} · ${chip.label}`}
               >
-                <span className="type-interactive truncate">{player.name}</span>
+                <span className="type-interactive min-w-0 break-words">{player.name}</span>
                 <span className="type-badge shrink-0">{chip.label}</span>
               </span>
             );
@@ -386,7 +386,7 @@ function RestColumn({ rest, schedule }: { rest: CardRestTeams | null; schedule: 
       <span className="type-metadata">Rest</span>
       {rest ? (
         <>
-          <div className="flex items-start gap-3" aria-hidden>
+          <div className="flex items-start gap-2" aria-hidden>
             <div className="flex flex-col items-center gap-0.5" data-rest-side="away">
               <RestValue rest={rest.away} />
               <RestFlag rest={rest.away} />
