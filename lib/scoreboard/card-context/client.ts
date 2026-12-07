@@ -19,8 +19,18 @@ export type CardInjuryTeam = {
 
 export type CardInjuryLineStatus = 'listed' | 'none' | 'unavailable';
 
+/** One team's rest for the card's middle column. */
+export type CardTeamRest =
+  | { kind: 'unavailable' }
+  | { kind: 'opener' }
+  | { kind: 'rest'; daysRest: number; backToBack: boolean; thirdInFour: boolean };
+
+export type CardRestTeams = { away: CardTeamRest; home: CardTeamRest };
+
 export type PregameCardContext = {
   schedule: string;
+  /** Null on an older payload without per-team rest. The card then shows the schedule text. */
+  restTeams: CardRestTeams | null;
   injuries: string;
   /** Missing or unknown injury status is treated as unavailable so the card can hide the row. */
   injuryStatus: CardInjuryLineStatus;
@@ -65,6 +75,26 @@ function readInjuryTeams(value: unknown): CardInjuryTeam[] | null {
   return teams;
 }
 
+function readTeamRest(value: unknown): CardTeamRest | null {
+  if (!value || typeof value !== 'object') return null;
+  const kind = (value as { kind?: unknown }).kind;
+  if (kind === 'unavailable' || kind === 'opener') return { kind };
+  if (kind !== 'rest') return null;
+  const days = (value as { days_rest?: unknown }).days_rest;
+  const backToBack = (value as { back_to_back?: unknown }).back_to_back;
+  const thirdInFour = (value as { third_in_four?: unknown }).third_in_four;
+  if (typeof days !== 'number' || !Number.isInteger(days) || days < 0) return null;
+  if (typeof backToBack !== 'boolean' || typeof thirdInFour !== 'boolean') return null;
+  return { kind: 'rest', daysRest: days, backToBack, thirdInFour };
+}
+
+function readRestTeams(value: unknown): CardRestTeams | null {
+  if (!value || typeof value !== 'object') return null;
+  const away = readTeamRest((value as { away?: unknown }).away);
+  const home = readTeamRest((value as { home?: unknown }).home);
+  return away && home ? { away, home } : null;
+}
+
 export function cardContextApiUrl(date: string): string {
   return `/api/scoreboard/context?date=${encodeURIComponent(date)}`;
 }
@@ -90,7 +120,8 @@ export function readCardContextPayload(body: unknown): Record<string, PregameCar
   const out: Record<string, PregameCardContext> = {};
   for (const [id, value] of Object.entries(record.games as Record<string, unknown>)) {
     if (!id || !value || typeof value !== 'object') return null;
-    const schedule = (value as { schedule?: { text?: unknown } }).schedule?.text;
+    const scheduleRecord = (value as { schedule?: { text?: unknown; teams?: unknown } }).schedule;
+    const schedule = scheduleRecord?.text;
     const injuryRecord = (value as {
       injuries?: { text?: unknown; status?: unknown; teams?: unknown; as_of_label?: unknown };
     }).injuries;
@@ -100,6 +131,7 @@ export function readCardContextPayload(body: unknown): Record<string, PregameCar
     const asOfRaw = injuryRecord?.as_of_label;
     out[id] = {
       schedule,
+      restTeams: readRestTeams(scheduleRecord?.teams),
       injuries,
       injuryStatus: readInjuryLineStatus(injuryRecord?.status),
       injuryTeams: readInjuryTeams(injuryRecord?.teams),

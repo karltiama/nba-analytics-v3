@@ -103,7 +103,7 @@ describe('card context loader', () => {
       env: ENV,
     });
 
-    expect(result['5001'].schedule).toEqual({
+    expect(result['5001'].schedule).toMatchObject({
       status: 'ready',
       text: 'CLE: rest unavailable · OKC on 2nd night of a back-to-back',
     });

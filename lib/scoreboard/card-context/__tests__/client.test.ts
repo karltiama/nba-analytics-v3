@@ -32,6 +32,7 @@ describe('card context client', () => {
     ).toEqual({
       '5001': {
         schedule: 'Schedule context unavailable.',
+        restTeams: null,
         injuries: 'Injury report unavailable',
         injuryStatus: 'unavailable',
         injuryTeams: null,
@@ -52,6 +53,7 @@ describe('card context client', () => {
     });
     expect(textOnly?.['5001']).toEqual({
       schedule: 'Both teams on 1 day rest',
+      restTeams: null,
       injuries: 'No key injuries listed · as of 5:00 PM ET',
       injuryStatus: 'unavailable',
       injuryTeams: null,
@@ -94,5 +96,30 @@ describe('card context client', () => {
     ]);
     expect(structured?.['5001'].asOfLabel).toBe('as of Nov 1, 5:00 PM ET');
     expect(structured?.['5001'].injuries).toContain('Mitchell (Q)');
+  });
+
+  it('reads per-team rest when present and drops a malformed one', () => {
+    const payload = (teams: unknown) =>
+      readCardContextPayload({
+        schema_version: 'card-context.v1',
+        games: {
+          '5001': {
+            schedule: { status: 'ready', text: 'OKC on 2nd night of a back-to-back · CLE: season opener', teams },
+            injuries: { status: 'none', text: 'No key injuries listed · as of 5:00 PM ET' },
+          },
+        },
+      })?.['5001'].restTeams;
+    expect(
+      payload({
+        away: { kind: 'rest', days_rest: 0, back_to_back: true, third_in_four: false },
+        home: { kind: 'opener' },
+      })
+    ).toEqual({
+      away: { kind: 'rest', daysRest: 0, backToBack: true, thirdInFour: false },
+      home: { kind: 'opener' },
+    });
+    expect(payload({ away: { kind: 'rest', days_rest: -1, back_to_back: false, third_in_four: false }, home: { kind: 'opener' } })).toBeNull();
+    expect(payload({ away: { kind: 'unavailable' } })).toBeNull();
+    expect(payload(undefined)).toBeNull();
   });
 });

@@ -2,7 +2,7 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { GameCard, type Game } from '@/components/betting/GameCard';
-import type { CardInjuryTeam } from '@/lib/scoreboard/card-context/client';
+import type { CardInjuryTeam, CardRestTeams } from '@/lib/scoreboard/card-context/client';
 import { scoreboardGame, scoreboardResponse } from '@/lib/scoreboard/fixtures';
 import { mergeTodaysGames } from '@/lib/scoreboard/slate-merge';
 
@@ -37,13 +37,19 @@ function teams(
   ];
 }
 
+const REST: CardRestTeams = {
+  away: { kind: 'rest', daysRest: 2, backToBack: false, thirdInFour: false },
+  home: { kind: 'rest', daysRest: 0, backToBack: true, thirdInFour: false },
+};
+
 function context(
   injuryTeams: CardInjuryTeam[],
   asOfLabel = 'as of 5:00 PM ET',
   injuryStatus: 'listed' | 'none' | 'unavailable' = 'listed'
 ) {
   return {
-    schedule: 'OKC on 2nd night of a back-to-back · CLE 2 days rest',
+    schedule: 'CLE 2 days rest · OKC on 2nd night of a back-to-back',
+    restTeams: REST as CardRestTeams | null,
     injuries: 'kept for older clients',
     injuryStatus,
     injuryTeams,
@@ -51,10 +57,17 @@ function context(
   };
 }
 
-function tagOpen(markup: string, attr: string): string {
-  const match = markup.match(new RegExp(`<p\\b[^>]*${attr}[^>]*>`));
-  if (!match) throw new Error(`missing <p ${attr}>`);
-  return match[0];
+function column(markup: string, side: 'away' | 'home'): string {
+  const match = markup.match(new RegExp(`<div\\b[^>]*data-card-injuries="${side}"[^>]*>([\\s\\S]*?)</div>`));
+  if (!match) throw new Error(`missing ${side} injury column`);
+  return match[1];
+}
+
+function chips(markup: string): Array<{ status: string; title: string }> {
+  return [...markup.matchAll(/<span\b[^>]*data-injury-status="([^"]+)"[^>]*title="([^"]+)"/g)].map((match) => ({
+    status: match[1],
+    title: match[2],
+  }));
 }
 
 function inner(markup: string, attr: string): string {
@@ -63,102 +76,95 @@ function inner(markup: string, attr: string): string {
   return match[1];
 }
 
-function questionableTexts(markup: string): string[] {
-  return [...markup.matchAll(/<span\b[^>]*\bdata-questionable=""[^>]*>([^<]*)<\/span>/g)].map((match) => match[1]);
-}
-
 describe('GameCard pregame context', () => {
-  it('keeps the schedule on one line, wraps injury names, and puts the as-of caption in its own element', () => {
+  const listed = teams(
+    {
+      abbr: 'CLE',
+      players: [
+        { name: 'Allen', status: 'Out' },
+        { name: 'Mobley', status: 'Doubtful' },
+      ],
+      extra: 1,
+    },
+    {
+      abbr: 'OKC',
+      players: [{ name: 'Williams', status: 'Q' }],
+    }
+  );
+
+  it('puts away injuries left, rest in the middle, and home injuries right', () => {
+    const rendered = html({ ...slate('scheduled'), pregameContext: context(listed, 'as of Nov 1, 5:00 PM ET') });
+    expect(rendered).toContain('data-card-context-columns');
+    expect(rendered).toContain('grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)]');
+    const away = rendered.indexOf('data-card-injuries="away"');
+    const rest = rendered.indexOf('data-card-schedule');
+    const home = rendered.indexOf('data-card-injuries="home"');
+    expect(away).toBeGreaterThan(-1);
+    expect(rest).toBeGreaterThan(away);
+    expect(home).toBeGreaterThan(rest);
+
+    expect(chips(column(rendered, 'away'))).toEqual([
+      { status: 'Out', title: 'Allen · Out' },
+      { status: 'Doubtful', title: 'Mobley · Doubtful' },
+    ]);
+    expect(column(rendered, 'away')).toContain('+1 more');
+    expect(chips(column(rendered, 'home'))).toEqual([{ status: 'Q', title: 'Williams · Q' }]);
+    expect(column(rendered, 'home')).not.toContain('more');
+    expect(inner(rendered, 'data-card-as-of')).toBe('as of Nov 1, 5:00 PM ET');
+  });
+
+  it('colors chips by status', () => {
+    const rendered = html({ ...slate('scheduled'), pregameContext: context(listed) });
+    expect(rendered).toMatch(/class="[^"]*text-\[#B42318\][^"]*"[^>]*data-injury-status="Out"/);
+    expect(rendered).toMatch(/class="[^"]*text-\[#B54708\][^"]*"[^>]*data-injury-status="Doubtful"/);
+    expect(rendered).toMatch(/class="[^"]*text-\[#8A5A00\][^"]*"[^>]*data-injury-status="Q"/);
+  });
+
+  it('shows rest days facing each other and flags a back-to-back or 3rd in 4', () => {
+    const rendered = html({ ...slate('scheduled'), pregameContext: context(listed) });
+    expect(rendered).toMatch(/data-rest-side="away"><span[^>]*>2<\/span>/);
+    expect(rendered).toMatch(/data-rest-side="home"><span[^>]*>0<\/span><span[^>]*data-rest-flag="b2b"/);
+    expect(rendered).toContain('CLE 2 days rest · OKC on 2nd night of a back-to-back');
+
+    const third = html({
+      ...slate('scheduled'),
+      pregameContext: {
+        ...context(listed),
+        restTeams: {
+          away: { kind: 'rest', daysRest: 1, backToBack: false, thirdInFour: true },
+          home: { kind: 'opener' },
+        },
+      },
+    });
+    expect(third).toContain('data-rest-flag="3in4"');
+    expect(third).not.toContain('data-rest-flag="b2b"');
+    expect(third).toContain('Opener');
+  });
+
+  it('falls back to the schedule sentence when the payload has no per-team rest', () => {
+    const rendered = html({ ...slate('scheduled'), pregameContext: { ...context(listed), restTeams: null } });
+    expect(rendered).toContain('data-rest-text');
+    expect(rendered).not.toContain('data-rest-side');
+  });
+
+  it('says full strength for a team with nobody listed', () => {
     const rendered = html({
       ...slate('scheduled'),
-      pregameContext: context(
-        teams(
-          {
-            abbr: 'CLE',
-            players: [
-              { name: 'Allen', status: 'Out' },
-              { name: 'Mobley', status: 'Doubtful' },
-            ],
-            extra: 1,
-          },
-          {
-            abbr: 'OKC',
-            players: [
-              { name: 'Holmgren', status: 'Out' },
-              { name: 'Williams', status: 'Q' },
-            ],
-            extra: 1,
-          }
-        ),
-        'as of Nov 1, 5:00 PM ET'
-      ),
+      pregameContext: context(teams({ abbr: 'CLE', players: [] }, { abbr: 'OKC', players: [{ name: 'Williams', status: 'Q' }] })),
     });
-    const schedule = tagOpen(rendered, 'data-card-schedule');
-    const injuries = tagOpen(rendered, 'data-card-injuries');
-    const asOf = tagOpen(rendered, 'data-card-as-of');
-    expect(schedule).toContain('truncate');
-    expect(schedule).not.toContain('line-clamp');
-    expect(injuries).toContain('line-clamp-2');
-    expect(injuries).not.toContain('truncate');
-    expect(asOf).not.toContain('truncate');
-    expect(asOf).not.toContain('line-clamp');
-    expect(inner(rendered, 'data-card-injuries')).not.toContain('as of');
-    expect(inner(rendered, 'data-card-as-of')).toBe('as of Nov 1, 5:00 PM ET');
-    expect(inner(rendered, 'data-card-injuries')).toContain('CLE');
-    expect(inner(rendered, 'data-card-injuries')).toContain('OKC');
-    expect(inner(rendered, 'data-card-injuries')).toContain('+1');
-    expect(rendered).toContain('data-card-context-body');
-    expect(rendered).toContain('grid-rows-[20px_40px_16px]');
-    expect(html(slate('scheduled'))).toContain('grid-rows-[20px_40px_16px]');
-    expect(html(slate('scheduled'))).toContain('No verified matchup context for this game yet.');
+    expect(column(rendered, 'away')).toContain('Full strength');
+    expect(column(rendered, 'home')).not.toContain('Full strength');
+
+    const none = html({
+      ...slate('scheduled'),
+      pregameContext: { ...context([], 'as of 5:00 PM ET', 'none'), injuryTeams: null },
+    });
+    expect(column(none, 'away')).toContain('Full strength');
+    expect(column(none, 'home')).toContain('Full strength');
+    expect(inner(none, 'data-card-as-of')).toBe('as of 5:00 PM ET');
   });
 
-  it.each([
-    {
-      name: 'questionable player first',
-      injuryTeams: teams(
-        { abbr: 'CLE', players: [{ name: 'Mitchell', status: 'Q' }, { name: 'Allen', status: 'Out' }] },
-        { abbr: 'OKC', players: [{ name: 'Holmgren', status: 'Out' }] }
-      ),
-      highlighted: ['Mitchell (Q)'],
-    },
-    {
-      name: 'questionable player second',
-      injuryTeams: teams(
-        { abbr: 'CLE', players: [{ name: 'Allen', status: 'Out' }, { name: 'Mitchell', status: 'Q' }] },
-        { abbr: 'OKC', players: [] }
-      ),
-      highlighted: ['Mitchell (Q)'],
-    },
-    {
-      name: 'two questionable players on both teams',
-      injuryTeams: teams(
-        { abbr: 'CLE', players: [{ name: 'Mitchell', status: 'Q' }, { name: 'Garland', status: 'Q' }] },
-        { abbr: 'OKC', players: [{ name: 'Williams', status: 'Q' }, { name: 'Holmgren', status: 'Q' }] }
-      ),
-      highlighted: ['Mitchell (Q)', 'Garland (Q)', 'Williams (Q)', 'Holmgren (Q)'],
-    },
-    {
-      name: 'no questionable players',
-      injuryTeams: teams(
-        { abbr: 'CLE', players: [{ name: 'Allen', status: 'Out' }] },
-        { abbr: 'OKC', players: [{ name: 'Holmgren', status: 'Doubtful' }] }
-      ),
-      highlighted: [],
-    },
-  ])('highlights only the questionable name when the $name', ({ injuryTeams, highlighted }) => {
-    const rendered = html({ ...slate('scheduled'), pregameContext: context(injuryTeams) });
-    expect(questionableTexts(rendered)).toEqual(highlighted);
-    const withoutHighlights = inner(rendered, 'data-card-injuries').replace(
-      /<span\b[^>]*\bdata-questionable=""[^>]*>[^<]*<\/span>/g,
-      ''
-    );
-    expect(withoutHighlights).toContain('CLE');
-    expect(withoutHighlights).toContain('OKC');
-    expect(withoutHighlights).not.toContain('data-questionable');
-  });
-
-  it('hides the injury rows when the status is unavailable and keeps the fixed grid', () => {
+  it('does not claim full strength when the injury report is unavailable', () => {
     const rendered = html({
       ...slate('scheduled'),
       pregameContext: {
@@ -166,38 +172,19 @@ describe('GameCard pregame context', () => {
         injuries: 'Injury report unavailable',
         injuryStatus: 'unavailable',
         injuryTeams: null,
-        asOfLabel: null,
+        asOfLabel: 'as of 5:00 PM ET',
       },
     });
-    expect(rendered).toContain('grid-rows-[20px_40px_16px]');
-    expect(inner(rendered, 'data-card-schedule')).toBe('Both teams on 1 day rest');
-    expect(inner(rendered, 'data-card-injuries')).toBe('');
+    expect(rendered).not.toContain('Full strength');
+    expect(column(rendered, 'away')).toContain('No report yet');
+    expect(column(rendered, 'home')).toContain('No report yet');
     expect(inner(rendered, 'data-card-as-of')).toBe('');
-    expect(rendered).not.toContain('Injury report unavailable');
-
-    const missingStatus = html({
-      ...slate('scheduled'),
-      pregameContext: {
-        schedule: 'Schedule context unavailable.',
-        injuries: 'Injury report unavailable',
-        injuryTeams: null,
-        asOfLabel: null,
-      },
-    });
-    expect(inner(missingStatus, 'data-card-schedule')).toBe('Schedule context unavailable.');
-    expect(inner(missingStatus, 'data-card-injuries')).toBe('');
-    expect(inner(missingStatus, 'data-card-as-of')).toBe('');
-
-    const none = html({
-      ...slate('scheduled'),
-      pregameContext: context(teams({ abbr: 'CLE', players: [] }, { abbr: 'OKC', players: [] }), 'as of 5:00 PM ET', 'none'),
-    });
-    expect(inner(none, 'data-card-injuries')).toContain('No key injuries listed');
-    expect(inner(none, 'data-card-as-of')).toBe('as of 5:00 PM ET');
+    expect(rendered).toContain('Both teams on 1 day rest');
   });
 
   it('keeps the fallback when context is missing and leaves live and final cards unchanged', () => {
     expect(html(slate('scheduled'))).toContain('No verified matchup context for this game yet.');
+    expect(html(slate('scheduled'))).toContain('min-h-[96px]');
     expect(html(slate('scheduled'))).not.toContain('data-card-schedule');
 
     const withContext = context(teams({ abbr: 'CLE', players: [] }, { abbr: 'OKC', players: [] }), 'as of 5:00 PM ET', 'none');

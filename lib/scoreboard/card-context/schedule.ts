@@ -30,15 +30,28 @@ export type ScheduleGameRow = {
   awayTeamId: string;
 };
 
+/** Per-team rest fact for the card's middle column. Snake case because it goes over the wire as-is. */
+export type TeamRestEntry =
+  | { kind: 'unavailable' }
+  | { kind: 'opener' }
+  | { kind: 'rest'; days_rest: number; back_to_back: boolean; third_in_four: boolean };
+
 export type ScheduleLine = {
   status: 'ready' | 'unavailable';
   text: string;
+  /** Present when the line is ready. Older payloads omit it and the card falls back to text. */
+  teams?: { away: TeamRestEntry; home: TeamRestEntry };
 };
 
 type TeamFact =
   | { kind: 'unavailable' }
   | { kind: 'opener' }
   | { kind: 'rest'; daysRest: number; thirdInFour: boolean };
+
+function restEntry(fact: TeamFact): TeamRestEntry {
+  if (fact.kind !== 'rest') return { kind: fact.kind };
+  return { kind: 'rest', days_rest: fact.daysRest, back_to_back: fact.daysRest === 0, third_in_four: fact.thirdInFour };
+}
 
 /** Calendar date in America/New_York. Late West Coast tips land on the next ET date. */
 export function etDateFromInstant(instant: Date): string | null {
@@ -175,5 +188,6 @@ export function buildScheduleLine(input: {
   return {
     status: 'ready',
     text: shared ?? `${teamPhrase(input.awayAbbr, away)} · ${teamPhrase(input.homeAbbr, home)}`,
+    teams: { away: restEntry(away), home: restEntry(home) },
   };
 }
