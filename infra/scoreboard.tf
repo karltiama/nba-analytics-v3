@@ -236,6 +236,13 @@ resource "aws_lambda_function" "scoreboard" {
       condition     = can(regex("^postgres(ql)?://court_context_ingestion[.:]", local.scoreboard_database_url))
       error_message = "scoreboard_lambda_env.SUPABASE_DB_URL must use the court_context_ingestion login."
     }
+    precondition {
+      # The writer fence (lib/ops/storage-reservation-fence.ts) is a session advisory lock.
+      # Through the transaction pooler (6543) lock and unlock can land on different
+      # backends, the lock leaks, and later ticks stall until the Lambda timeout.
+      condition     = can(regex(":5432(/|\\?|$)", local.scoreboard_database_url))
+      error_message = "scoreboard_lambda_env.SUPABASE_DB_URL must use the session-mode pooler port 5432."
+    }
   }
 }
 

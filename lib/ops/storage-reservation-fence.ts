@@ -94,8 +94,41 @@ function timestampOf(value: unknown): string | null {
   return null;
 }
 
+/**
+ * Longest wait for the writer lock. A blocking pg_advisory_lock has no client-side
+ * bound, so one leaked lock used to hold the invocation until the 55s Lambda timeout.
+ */
+export const SCOREBOARD_WRITER_LOCK_WAIT_MS = 10_000;
+const SCOREBOARD_WRITER_LOCK_POLL_MS = 500;
+
+/** Polls pg_try_advisory_lock until it is granted or the wait expires. Never blocks in Postgres. */
+export async function acquireScoreboardWriterLock(
+  client: FenceClient,
+  options: { waitMs?: number; pollMs?: number; sleep?: (ms: number) => Promise<void>; nowMs?: () => number } = {}
+): Promise<boolean> {
+  const waitMs = options.waitMs ?? SCOREBOARD_WRITER_LOCK_WAIT_MS;
+  const pollMs = options.pollMs ?? SCOREBOARD_WRITER_LOCK_POLL_MS;
+  const sleep = options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  const nowMs = options.nowMs ?? Date.now;
+  const deadline = nowMs() + waitMs;
+  for (;;) {
+    const attempt = await client.query('SELECT pg_try_advisory_lock($1::bigint) AS locked', [SCOREBOARD_WRITER_FENCE_KEY]);
+    if (attempt.rows[0]?.locked === true) return true;
+    if (nowMs() + pollMs > deadline) return false;
+    await sleep(pollMs);
+  }
+}
+
 async function unlock(client: FenceClient): Promise<void> {
-  await client.query('SELECT pg_advisory_unlock($1::bigint)', [SCOREBOARD_WRITER_FENCE_KEY]).catch(() => undefined);
+  try {
+    const result = await client.query('SELECT pg_advisory_unlock($1::bigint) AS unlocked', [SCOREBOARD_WRITER_FENCE_KEY]);
+    if (result.rows[0]?.unlocked === true) return;
+    // The lock was not held by this backend session. Through a transaction-mode
+    // pooler the lock and unlock can run on different backends and the lock leaks.
+    console.warn(JSON.stringify({ event: 'scoreboard_fence_unlock_missed', reason: 'lock not held by this session' }));
+  } catch {
+    console.warn(JSON.stringify({ event: 'scoreboard_fence_unlock_missed', reason: 'unlock query failed' }));
+  }
 }
 
 /**
@@ -239,8 +272,10 @@ export async function withScoreboardWriterFence<T>(
     await client.query(`SELECT set_config('application_name', $1, false)`, [
       reservationApplicationName(SCOREBOARD_WRITER_ID, invocationId),
     ]);
-    await client.query('SELECT pg_advisory_lock($1::bigint)', [SCOREBOARD_WRITER_FENCE_KEY]);
-    locked = true;
+    locked = await acquireScoreboardWriterLock(client);
+    if (!locked) {
+      return { ok: false, reason: 'writer fence is busy; lock wait expired' };
+    }
     if (!(await ownerStillActive())) {
       return { ok: false, reason: 'reservation owner changed before the write' };
     }

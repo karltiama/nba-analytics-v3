@@ -8,8 +8,10 @@ import {
   type AdmissionMeasurement,
 } from '@/lib/ops/storage-admission';
 import {
+  acquireScoreboardWriterLock,
   assessIdleOwnerRecovery,
   proveScoreboardOwnerIdle,
+  withScoreboardWriterFence,
   reservationApplicationName,
   type FenceClient,
   type FencePool,
@@ -86,12 +88,14 @@ function fakePool(script: {
   locked?: boolean;
   observedAt?: string;
   sessions?: number;
+  unlocked?: boolean;
 }): { pool: FencePool; client: FenceClient; queries: Array<{ sql: string; values?: readonly unknown[] }> } {
   const queries: Array<{ sql: string; values?: readonly unknown[] }> = [];
   const client: FenceClient = {
     query: async (sql, values) => {
       queries.push({ sql, values });
       if (sql.includes('pg_try_advisory_lock')) return { rows: [{ locked: script.locked !== false }] };
+      if (sql.includes('pg_advisory_unlock')) return { rows: [{ unlocked: script.unlocked !== false }] };
       if (sql.includes('clock_timestamp')) return { rows: [{ observed_at: script.observedAt ?? ACTIVITY }] };
       if (sql.includes('pg_stat_activity')) return { rows: [{ sessions: script.sessions ?? 0 }] };
       return { rows: [] };
@@ -374,5 +378,59 @@ describe('scoreboard abandoned-hold recovery', () => {
     expect(result.reason).toBe('not_due');
     expect(release).not.toHaveBeenCalled();
     expect(reservations.snapshot().active['old-scoreboard']?.boundBytes).toBe(1_000);
+  });
+});
+
+describe('scoreboard writer lock wait', () => {
+  function clock() {
+    let now = 0;
+    return { nowMs: () => now, sleep: async (ms: number) => void (now += ms) };
+  }
+
+  it('gives up after the bounded wait instead of blocking in Postgres', async () => {
+    const busy = fakePool({ locked: false });
+    const time = clock();
+    const locked = await acquireScoreboardWriterLock(busy.client, { waitMs: 2_000, pollMs: 500, ...time });
+    expect(locked).toBe(false);
+    expect(time.nowMs()).toBeLessThanOrEqual(2_000);
+    expect(busy.queries.every((query) => !/pg_advisory_lock\(/.test(query.sql))).toBe(true);
+    expect(busy.queries.filter((query) => query.sql.includes('pg_try_advisory_lock')).length).toBe(5);
+  });
+
+  it('returns as soon as the lock is granted', async () => {
+    const free = fakePool({ locked: true });
+    expect(await acquireScoreboardWriterLock(free.client, clock())).toBe(true);
+    expect(free.queries.filter((query) => query.sql.includes('pg_try_advisory_lock')).length).toBe(1);
+  });
+
+  it('refuses a busy fence without running the write, and returns the client', async () => {
+    vi.useFakeTimers();
+    try {
+      const busy = fakePool({ locked: false });
+      const body = vi.fn();
+      const pending = withScoreboardWriterFence(busy.pool, 'inv-1', async () => true, body);
+      await vi.runAllTimersAsync();
+      const result = await pending;
+      expect(result).toEqual({ ok: false, reason: 'writer fence is busy; lock wait expired' });
+      expect(body).not.toHaveBeenCalled();
+      expect(busy.client.release).toHaveBeenCalledTimes(1);
+      expect(busy.queries.some((query) => query.sql.includes('pg_advisory_unlock'))).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('runs the write under the lock and logs an unlock that did not release anything', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const leaky = fakePool({ locked: true, unlocked: false });
+      const result = await withScoreboardWriterFence(leaky.pool, 'inv-2', async () => true, async () => 'wrote');
+      expect(result).toEqual({ ok: true, value: 'wrote' });
+      expect(leaky.queries.some((query) => query.sql.includes('pg_advisory_unlock'))).toBe(true);
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('scoreboard_fence_unlock_missed'));
+      expect(leaky.client.release).toHaveBeenCalledTimes(1);
+    } finally {
+      warn.mockRestore();
+    }
   });
 });
