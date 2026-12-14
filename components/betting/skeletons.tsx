@@ -136,25 +136,6 @@ export function PlayerCardSkeleton() {
 }
 
 /**
- * Insights Widget Skeleton
- */
-export function InsightWidgetSkeleton() {
-  return (
-    <div className="bg-white border border-[#DCE9EA] rounded-2xl shadow-sm p-4">
-      <div className="flex items-start justify-between mb-3">
-        <Skeleton className="w-10 h-10 rounded-xl" />
-        <Skeleton className="w-12 h-4" />
-      </div>
-      <div className="space-y-2">
-        <Skeleton className="w-20 h-3" />
-        <Skeleton className="w-16 h-7" />
-        <Skeleton className="w-full h-3" />
-      </div>
-    </div>
-  );
-}
-
-/**
  * AI Insight Panel Skeleton
  */
 export function AIInsightPanelSkeleton() {
@@ -196,52 +177,4 @@ export function AIInsightPanelSkeleton() {
     </div>
   );
 }
-
-/**
- * Betting Insights Section Skeleton
- */
-export function BettingInsightsSkeleton() {
-  return (
-    <div className="space-y-4">
-      <div className="flex items-center justify-between">
-        <Skeleton className="w-44 h-5" />
-        <Skeleton className="w-24 h-3" />
-      </div>
-      <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-3">
-        {[...Array(5)].map((_, i) => (
-          <InsightWidgetSkeleton key={i} />
-        ))}
-      </div>
-    </div>
-  );
-}
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 

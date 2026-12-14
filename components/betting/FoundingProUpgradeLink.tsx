@@ -7,7 +7,7 @@ import { trackEvent, type UpgradeClickedSurface } from '@/lib/product-analytics/
 export { FOUNDING_PRO_UPGRADE_HREF };
 
 /** Limited launch: product surfaces do not invite a Founding Pro purchase. */
-const PUBLIC_FOUNDING_PRO_PURCHASE_CTA = false;
+export const PUBLIC_FOUNDING_PRO_PURCHASE_CTA = false;
 
 /** Routes Upgrade through /billing. Does not start Checkout. */
 export function FoundingProUpgradeLink({
@@ -24,7 +24,9 @@ export function FoundingProUpgradeLink({
 }) {
   if (!PUBLIC_FOUNDING_PRO_PURCHASE_CTA) {
     return (
-      <p className={cn('type-metadata text-cc-secondary', className)}>
+      // className styles the purchase button (often a dark fill), so the plain
+      // notice keeps its own readable ink and does not take it.
+      <p className="type-metadata text-cc-secondary">
         Founding Pro purchase is not open yet.
       </p>
     );

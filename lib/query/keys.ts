@@ -33,6 +33,11 @@ export const queryKeys = {
       ['cc', 'stored-odds', 'date', dateEt, 'slate', slateKey] as const,
   },
 
+  liveUpdates: {
+    all: ['cc', 'live-updates'] as const,
+    byDate: (dateEt: string) => ['cc', 'live-updates', 'date', dateEt] as const,
+  },
+
   insights: {
     all: ['cc', 'insights'] as const,
     /** League-wide Context Signals — season isolates cache across season pin changes. */
