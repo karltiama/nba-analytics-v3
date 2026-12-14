@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  averageRecentMinutes,
   buildInjuryUpdates,
   buildLineUpdates,
   formatSpread,
@@ -74,7 +75,7 @@ describe('buildInjuryUpdates', () => {
     const [added, removed] = buildInjuryUpdates(
       [
         injury({ id: '2', status: 'Out', prev_status: null, has_prev: false }),
-        injury({ id: '3', status: 'RemovedFromReport', prev_status: 'Questionable' }),
+        injury({ id: '3', player_id: 'p2', status: 'RemovedFromReport', prev_status: 'Questionable' }),
       ],
       games
     );
@@ -85,13 +86,53 @@ describe('buildInjuryUpdates', () => {
     expect(removed.detail).toBe('TOR');
   });
 
+  it('merges back-and-forth changes for one player into one line at the latest time', () => {
+    const updates = buildInjuryUpdates(
+      [
+        injury({ id: '5', player_id: 'p9', full_name: 'Leonard Miller', team_id: 'chi', status: 'Doubtful', prev_status: 'Out', snapshot_at: '2026-12-14T16:00:00.000Z' }),
+        injury({ id: '6', player_id: 'p9', full_name: 'Leonard Miller', team_id: 'chi', status: 'Out', prev_status: 'Doubtful', snapshot_at: '2026-12-14T20:00:00.000Z' }),
+      ],
+      games
+    );
+    expect(updates).toHaveLength(1);
+    expect(updates[0]).toMatchObject({
+      id: 'injury-6',
+      title: 'Leonard Miller: Out → Doubtful → Out',
+      tone: 'out',
+      at: '2026-12-14T20:00:00.000Z',
+    });
+  });
+
+  it('drops G League entries and tags players outside the rotation', () => {
+    const minutes = averageRecentMinutes([
+      { player_id: 'starter', minutes: '32:10' },
+      { player_id: 'starter', minutes: '28:00' },
+      { player_id: 'bench', minutes: '6:30' },
+      { player_id: 'bench', minutes: '0:00' },
+    ]);
+    const updates = buildInjuryUpdates(
+      [
+        injury({ id: '7', player_id: 'starter', full_name: 'Starter One' }),
+        injury({ id: '8', player_id: 'bench', full_name: 'Bench Guy' }),
+        injury({ id: '9', player_id: 'gl', full_name: 'Two Way', status: 'Out', prev_status: null, has_prev: false, description: 'G League - Two-Way' }),
+      ],
+      games,
+      minutes
+    );
+    expect(updates.map((u) => [u.title.split(':')[0], u.rotation])).toEqual([
+      ['Starter One', true],
+      ['Bench Guy', false],
+    ]);
+    expect(minutes.get('bench')).toBe(6.5);
+  });
+
   it('skips description-only edits, collection gaps and teams not on the slate', () => {
     const updates = buildInjuryUpdates(
       [
-        injury({ status: 'Out', prev_status: 'Out' }),
-        injury({ status: 'AbsentAfterCollectionGap' }),
-        injury({ status: 'Out', prev_status: 'AbsentAfterCollectionGap' }),
-        injury({ team_id: 'min' }),
+        injury({ player_id: 'a', status: 'Out', prev_status: 'Out' }),
+        injury({ player_id: 'b', status: 'AbsentAfterCollectionGap' }),
+        injury({ player_id: 'c', status: 'Out', prev_status: 'AbsentAfterCollectionGap' }),
+        injury({ player_id: 'd', team_id: 'min' }),
       ],
       games
     );
@@ -152,6 +193,7 @@ describe('liveUpdatesFromResponse', () => {
       updates: [good, { id: 'x', kind: 'other' }, null],
     });
     expect(parsed?.updates).toEqual([good]);
+    expect(good.rotation).toBe(true);
     expect(liveUpdatesFromResponse(false, {})).toBeNull();
   });
 });

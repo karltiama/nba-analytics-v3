@@ -5,12 +5,15 @@
 
 import { query } from '@/lib/db';
 import {
+  ROTATION_GAMES,
+  averageRecentMinutes,
   buildInjuryUpdates,
   buildLineUpdates,
   mergeLiveUpdates,
   type InjuryHistoryRow,
   type LiveUpdatesResponse,
   type OddsHistoryRow,
+  type RecentMinutesRow,
   type SlateGameRow,
 } from '@/lib/dashboard/live-updates';
 
@@ -30,11 +33,18 @@ WHERE (g.start_time AT TIME ZONE 'America/New_York')::date = $1::date
 
 /**
  * Injury history rows recorded since midnight ET on the date, each with the
- * player's previous status. The 14-day lookback only supplies that previous row.
+ * player's previous status from their full history (so a long-known absence
+ * whose row was rewritten today is not read as a new listing).
  */
 export const LIVE_UPDATES_INJURIES_SQL = `
 WITH since AS (
   SELECT ($2::date::timestamp AT TIME ZONE 'America/New_York') AS at
+),
+changed AS (
+  SELECT DISTINCT h.player_id
+  FROM analytics.player_injury_status_history h, since
+  WHERE h.team_id = ANY($1::text[])
+    AND h.snapshot_at >= since.at
 ),
 h AS (
   SELECT
@@ -46,9 +56,8 @@ h AS (
     h.snapshot_at,
     LAG(h.status) OVER w AS prev_status,
     LAG(h.id) OVER w AS prev_id
-  FROM analytics.player_injury_status_history h, since
-  WHERE h.team_id = ANY($1::text[])
-    AND h.snapshot_at >= since.at - interval '14 days'
+  FROM analytics.player_injury_status_history h
+  WHERE h.player_id IN (SELECT player_id FROM changed)
   WINDOW w AS (PARTITION BY h.player_id ORDER BY h.snapshot_at, h.id)
 )
 SELECT
@@ -65,8 +74,27 @@ FROM h
 CROSS JOIN since
 LEFT JOIN analytics.players p ON p.player_id = h.player_id
 WHERE h.snapshot_at >= since.at
+  AND h.team_id = ANY($1::text[])
 ORDER BY h.snapshot_at DESC, h.id DESC
-LIMIT 200
+LIMIT 300
+`;
+
+/** Minutes in each player's most recent games played (final games, nonzero minutes). */
+export const LIVE_UPDATES_RECENT_MINUTES_SQL = `
+SELECT player_id, minutes
+FROM (
+  SELECT
+    pgl.player_id,
+    pgl.minutes,
+    row_number() OVER (PARTITION BY pgl.player_id ORDER BY g.start_time DESC) AS rn
+  FROM analytics.player_game_logs pgl
+  JOIN analytics.games g ON g.game_id = pgl.game_id
+  WHERE pgl.player_id = ANY($1::text[])
+    AND g.status = 'Final'
+    AND g.start_time < now()
+    AND nullif(regexp_replace(coalesce(pgl.minutes, ''), '[^1-9]', '', 'g'), '') IS NOT NULL
+) recent
+WHERE rn <= $2
 `;
 
 /** DraftKings snapshots recorded since midnight ET on the date, each with the snapshot before it. */
@@ -108,9 +136,17 @@ export async function loadLiveUpdates(date: string, asOf: Date): Promise<LiveUpd
     query<OddsHistoryRow>(LIVE_UPDATES_ODDS_SQL, [gameIds, date]),
   ]);
 
+  const injuredIds = [...new Set(injuryRows.map((row) => row.player_id))];
+  const minutesRows = injuredIds.length
+    ? await query<RecentMinutesRow>(LIVE_UPDATES_RECENT_MINUTES_SQL, [injuredIds, ROTATION_GAMES])
+    : [];
+
   return {
     date,
     asOf: asOf.toISOString(),
-    updates: mergeLiveUpdates(buildInjuryUpdates(injuryRows, games), buildLineUpdates(oddsRows, games)),
+    updates: mergeLiveUpdates(
+      buildInjuryUpdates(injuryRows, games, averageRecentMinutes(minutesRows)),
+      buildLineUpdates(oddsRows, games)
+    ),
   };
 }

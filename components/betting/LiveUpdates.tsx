@@ -31,7 +31,7 @@ const TONE_CLASS: Record<LiveUpdateTone, string> = {
 
 const EMPTY_COPY: Record<Filter, string> = {
   all: 'No injury or line changes since midnight ET.',
-  injury: 'No injury changes since midnight ET.',
+  injury: 'No rotation injury changes since midnight ET.',
   line: 'No line moves since midnight ET.',
 };
 
@@ -44,52 +44,85 @@ function asOfNow(data: LiveUpdatesResponse | undefined): Date {
   return at && !Number.isNaN(at.getTime()) ? at : new Date(0);
 }
 
+function BenchToggle({ hidden, showAll, onToggle }: { hidden: number; showAll: boolean; onToggle: () => void }) {
+  if (hidden === 0) return null;
+  return (
+    <div className="border-t border-[#eef3f3] px-4 py-3">
+      <button
+        type="button"
+        onClick={onToggle}
+        aria-pressed={showAll}
+        className="type-interactive min-h-[36px] text-[#075B5C] underline-offset-2 hover:underline"
+        data-live-updates-bench-toggle
+      >
+        {showAll
+          ? 'Show rotation players only'
+          : `Show all players (${hidden} more from outside the rotation)`}
+      </button>
+    </div>
+  );
+}
+
 function UpdateList({
   updates,
   now,
   filter,
+  showAll,
+  onToggleShowAll,
   onSelectGame,
 }: {
   updates: LiveUpdate[];
   now: Date;
   filter: Filter;
+  showAll: boolean;
+  onToggleShowAll: () => void;
   onSelectGame: (gameId: string) => void;
 }) {
-  const shown = filter === 'all' ? updates : updates.filter((update) => update.kind === filter);
+  const byKind = filter === 'all' ? updates : updates.filter((update) => update.kind === filter);
+  const shown = showAll ? byKind : byKind.filter((update) => update.rotation);
+  const hidden = byKind.length - byKind.filter((update) => update.rotation).length;
   if (shown.length === 0) {
-    return <p className="type-secondary px-4 py-6">{EMPTY_COPY[filter]}</p>;
+    return (
+      <>
+        <p className="type-secondary px-4 py-6">{EMPTY_COPY[filter]}</p>
+        <BenchToggle hidden={hidden} showAll={showAll} onToggle={onToggleShowAll} />
+      </>
+    );
   }
   return (
-    <ol className="divide-y divide-[#eef3f3]" data-live-updates-list>
-      {shown.map((update) => {
-        const fresh = isNewUpdate(update, now);
-        return (
-          <li key={update.id}>
-            <button
-              type="button"
-              onClick={() => onSelectGame(update.gameId)}
-              className={`grid w-full grid-cols-[60px_minmax(0,1fr)] gap-2 px-4 py-3 text-left hover:bg-[#f7f9f7] focus-visible:outline-2 focus-visible:outline-[#55ddb1] ${
-                fresh ? 'bg-[#f6fcf9]' : ''
-              }`}
-              data-live-update={update.kind}
-            >
-              <span className="type-metadata whitespace-nowrap pt-0.5">{formatUpdateTime(update.at)}</span>
-              <span className="flex min-w-0 flex-col gap-1">
-                <span className="flex flex-wrap items-center gap-1.5">
-                  <span className={`type-badge rounded-md px-1.5 py-0.5 ${TONE_CLASS[update.tone]}`}>
-                    {kindLabel(update.kind)}
+    <>
+      <ol className="divide-y divide-[#eef3f3]" data-live-updates-list>
+        {shown.map((update) => {
+          const fresh = isNewUpdate(update, now);
+          return (
+            <li key={update.id}>
+              <button
+                type="button"
+                onClick={() => onSelectGame(update.gameId)}
+                className={`grid w-full grid-cols-[60px_minmax(0,1fr)] gap-2 px-4 py-3 text-left hover:bg-[#f7f9f7] focus-visible:outline-2 focus-visible:outline-[#55ddb1] ${
+                  fresh ? 'bg-[#f6fcf9]' : ''
+                }`}
+                data-live-update={update.kind}
+              >
+                <span className="type-metadata whitespace-nowrap pt-0.5">{formatUpdateTime(update.at)}</span>
+                <span className="flex min-w-0 flex-col gap-1">
+                  <span className="flex flex-wrap items-center gap-1.5">
+                    <span className={`type-badge rounded-md px-1.5 py-0.5 ${TONE_CLASS[update.tone]}`}>
+                      {kindLabel(update.kind)}
+                    </span>
+                    <span className="type-metadata">{update.gameLabel}</span>
+                    {fresh ? <span className="type-badge text-[#063f46]">New</span> : null}
                   </span>
-                  <span className="type-metadata">{update.gameLabel}</span>
-                  {fresh ? <span className="type-badge text-[#063f46]">New</span> : null}
+                  <span className="type-card-data text-[#0f2427]">{update.title}</span>
+                  {update.detail ? <span className="type-secondary">{update.detail}</span> : null}
                 </span>
-                <span className="type-card-data text-[#0f2427]">{update.title}</span>
-                {update.detail ? <span className="type-secondary">{update.detail}</span> : null}
-              </span>
-            </button>
-          </li>
-        );
-      })}
-    </ol>
+              </button>
+            </li>
+          );
+        })}
+      </ol>
+      <BenchToggle hidden={hidden} showAll={showAll} onToggle={onToggleShowAll} />
+    </>
   );
 }
 
@@ -120,11 +153,15 @@ function Body({
   status,
   data,
   filter,
+  showAll,
+  onToggleShowAll,
   onSelectGame,
 }: {
   status: LiveUpdatesStatus;
   data: LiveUpdatesResponse | undefined;
   filter: Filter;
+  showAll: boolean;
+  onToggleShowAll: () => void;
   onSelectGame: (gameId: string) => void;
 }) {
   if (status === 'loading' && !data) {
@@ -139,7 +176,16 @@ function Body({
   if (!data) {
     return <p className="type-secondary px-4 py-6">Updates are unavailable right now. Retrying automatically.</p>;
   }
-  return <UpdateList updates={data.updates} now={asOfNow(data)} filter={filter} onSelectGame={onSelectGame} />;
+  return (
+    <UpdateList
+      updates={data.updates}
+      now={asOfNow(data)}
+      filter={filter}
+      showAll={showAll}
+      onToggleShowAll={onToggleShowAll}
+      onSelectGame={onSelectGame}
+    />
+  );
 }
 
 function checkedLabel(data: LiveUpdatesResponse | undefined): string | null {
@@ -161,6 +207,7 @@ export function LiveUpdatesPanel({
   onSelectGame: (gameId: string) => void;
 }) {
   const [filter, setFilter] = useState<Filter>('all');
+  const [showAll, setShowAll] = useState(false);
   const checked = checkedLabel(data);
   return (
     <section
@@ -182,7 +229,14 @@ export function LiveUpdatesPanel({
         <FilterChips filter={filter} onChange={setFilter} />
       </div>
       <div className="max-h-[calc(100vh-14rem)] overflow-y-auto">
-        <Body status={status} data={data} filter={filter} onSelectGame={onSelectGame} />
+        <Body
+          status={status}
+          data={data}
+          filter={filter}
+          showAll={showAll}
+          onToggleShowAll={() => setShowAll((value) => !value)}
+          onSelectGame={onSelectGame}
+        />
       </div>
     </section>
   );
@@ -200,6 +254,7 @@ export function LiveUpdatesBar({
 }) {
   const [open, setOpen] = useState(false);
   const [filter, setFilter] = useState<Filter>('all');
+  const [showAll, setShowAll] = useState(false);
   const closeRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
@@ -218,14 +273,15 @@ export function LiveUpdatesBar({
   }, [open]);
 
   const updates = data?.updates ?? [];
-  if (status !== 'ready' || updates.length === 0) return null;
+  const rotationUpdates = updates.filter((update) => update.rotation);
+  if (status !== 'ready' || rotationUpdates.length === 0) return null;
 
   const now = asOfNow(data);
-  const freshCount = updates.filter((update) => isNewUpdate(update, now)).length;
+  const freshCount = rotationUpdates.filter((update) => isNewUpdate(update, now)).length;
   const headline =
     freshCount > 0
       ? `${freshCount} new ${freshCount === 1 ? 'update' : 'updates'}`
-      : `${updates.length} ${updates.length === 1 ? 'update' : 'updates'} today`;
+      : `${rotationUpdates.length} ${rotationUpdates.length === 1 ? 'update' : 'updates'} today`;
 
   const select = (gameId: string) => {
     setOpen(false);
@@ -245,7 +301,7 @@ export function LiveUpdatesBar({
         <span className="h-2 w-2 flex-none rounded-full bg-[#ff6b5c]" aria-hidden="true" />
         <span className="flex min-w-0 flex-1 flex-col">
           <span className="type-interactive">{headline}</span>
-          <span className="truncate text-sm text-[#b9d6d3]">{updates[0].title}</span>
+          <span className="truncate text-sm text-[#b9d6d3]">{rotationUpdates[0].title}</span>
         </span>
         <span className="type-interactive flex items-center text-[#55ddb1]">
           View
@@ -288,7 +344,14 @@ export function LiveUpdatesBar({
               <FilterChips filter={filter} onChange={setFilter} />
             </div>
             <div className="overflow-y-auto pb-[env(safe-area-inset-bottom)]">
-              <UpdateList updates={updates} now={now} filter={filter} onSelectGame={select} />
+              <UpdateList
+                updates={updates}
+                now={now}
+                filter={filter}
+                showAll={showAll}
+                onToggleShowAll={() => setShowAll((value) => !value)}
+                onSelectGame={select}
+              />
             </div>
           </section>
         </div>
