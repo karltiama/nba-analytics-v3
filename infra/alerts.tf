@@ -131,7 +131,7 @@ resource "aws_cloudwatch_metric_alarm" "ingestion_run_failed" {
 # Automatic gap reconciliation failures are not nightly run failures.
 # A night with no incomplete games does not emit this line.
 resource "aws_cloudwatch_log_metric_filter" "nightly_gap_reconciliation_failed" {
-  name           = "court-context-nightly-gap-reconciliation-failed"
+  name = "court-context-nightly-gap-reconciliation-failed"
   # Direct function name, not local.bdl_log_groups. That map also references the
   # other ingestion functions, and a targeted plan would otherwise refresh them.
   log_group_name = "/aws/lambda/${aws_lambda_function.nightly_bdl_updater.function_name}"
@@ -385,6 +385,48 @@ resource "aws_cloudwatch_metric_alarm" "injuries_missed_cycles" {
 
   dimensions = {
     FunctionName = aws_lambda_function.injuries_snapshot.function_name
+  }
+}
+
+# Daily at schedule_cron (08:00 UTC). 26 empty hours = the daily run did not happen.
+resource "aws_cloudwatch_metric_alarm" "nightly_missed_cycles" {
+  count               = var.enable_schedule && local.family_schedule_enabled.nightly ? 1 : 0
+  alarm_name          = "court-context-nightly-missed-cycles"
+  alarm_description   = "No nightly-bdl-updater invocation for 26 hours while its daily schedule is enabled. Box scores in raw.* and analytics.* stop updating. Act now. Check the nightly EventBridge rule and function. A later OK means invocations resumed, not that a run succeeded."
+  namespace           = "AWS/Lambda"
+  metric_name         = "Invocations"
+  statistic           = "Sum"
+  period              = 3600
+  evaluation_periods  = 26
+  datapoints_to_alarm = 26
+  threshold           = 1
+  comparison_operator = "LessThanThreshold"
+  treat_missing_data  = "breaching"
+  alarm_actions       = local.ingestion_alarm_actions
+
+  dimensions = {
+    FunctionName = aws_lambda_function.nightly_bdl_updater.function_name
+  }
+}
+
+# Every 15 minutes 09:00-00:45 ET; the overnight gap is about 8 hours.
+resource "aws_cloudwatch_metric_alarm" "odds_missed_cycles" {
+  count               = var.odds_scheduler_15m_enabled && local.family_schedule_enabled.odds ? 1 : 0
+  alarm_name          = "court-context-odds-missed-cycles"
+  alarm_description   = "No odds-pre-game-snapshot invocation for 10 hours while its 15-minute schedule is enabled. Pre-game odds go stale. Act now. Check the odds scheduler schedule, its DLQ, and the function. A later OK means invocations resumed, not that a snapshot succeeded."
+  namespace           = "AWS/Lambda"
+  metric_name         = "Invocations"
+  statistic           = "Sum"
+  period              = 3600
+  evaluation_periods  = 10
+  datapoints_to_alarm = 10
+  threshold           = 1
+  comparison_operator = "LessThanThreshold"
+  treat_missing_data  = "breaching"
+  alarm_actions       = local.ingestion_alarm_actions
+
+  dimensions = {
+    FunctionName = aws_lambda_function.odds_pre_game_snapshot.function_name
   }
 }
 
