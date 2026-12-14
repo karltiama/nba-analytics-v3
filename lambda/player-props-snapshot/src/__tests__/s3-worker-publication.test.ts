@@ -13,7 +13,8 @@ import { admitPropsCurrentOnly, admitPropsInvocation } from '../../storage-gate'
 import { InMemoryPrototypeStore } from '../f39b/store';
 import { InMemoryArchiveStore, buildPlayerPropSnapshotArchiveKey } from '../player-prop-snapshot-archive';
 import { resetObservationClockSchemaCacheForTests } from '../observation-clock';
-import { handler } from '../../worker';
+import { handler, isLimiterDeferral } from '../../worker';
+import { BdlRateLimitError } from '../bdl-live-rate-limit';
 
 const STARTED = new Date('2026-11-23T17:00:00.000Z');
 const OBSERVED = new Date('2026-11-23T17:05:00.000Z');
@@ -23,6 +24,8 @@ const mocks = vi.hoisted(() => ({
   pool: null as unknown,
   fetchCalls: 0,
   fetchError: '' as string,
+  fetchLimiterTimeout: false,
+  metrics: [] as Array<Record<string, number>>,
   incomplete: false,
   empty: false,
   observedQueue: [] as Date[],
@@ -30,7 +33,11 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock('../db', () => ({ getDbPool: () => mocks.pool }));
-vi.mock('../metrics', () => ({ emitCoverageMetric: () => undefined }));
+vi.mock('../metrics', () => ({
+  emitCoverageMetric: (_ns: string, _dims: Record<string, string>, values: Record<string, number>) => {
+    mocks.metrics.push(values);
+  },
+}));
 vi.mock('../prop-identity-boundary', () => ({
   classifyBdlPropPlayerIds: async (_pool: unknown, ids: string[]) => ({
     servingIds: new Set(ids),
@@ -48,6 +55,7 @@ vi.mock('../fetch', () => ({
     if (options.onBeforeRequest) await options.onBeforeRequest();
     mocks.order.push('fetch');
     mocks.fetchCalls += 1;
+    if (mocks.fetchLimiterTimeout) throw new BdlRateLimitError('BDL rate-limit acquire timed out', 'timeout');
     if (mocks.fetchError) throw new Error(mocks.fetchError);
     const observed = mocks.observedQueue.shift() ?? OBSERVED;
     const row = {
@@ -257,6 +265,39 @@ describe('s3 current-board worker publication', () => {
     expect(db.calls.some((sql) => /^(insert|update|delete)\b/i.test(sql.trim()) && /player_prop_snapshots_v2|analytics\.player_props_current|analytics\.player_prop_current/.test(sql))).toBe(false);
     const source = readFileSync(new URL('../s3-worker-publication.ts', import.meta.url), 'utf8');
     expect(source).not.toMatch(/promoteCurrentOnlyProps|CURRENT_PROPS_SOURCE|player_prop_snapshots_v2/);
+  });
+
+  it('counts an expired BDL permit wait as deferred, not failed, and still rejects for redelivery', async () => {
+    vi.stubEnv('PROPS_PUBLICATION_MODE', 's3_current_board');
+    const store = new InMemoryPrototypeStore();
+    mocks.pool = poolFor().pool;
+    mocks.metrics.length = 0;
+    mocks.fetchLimiterTimeout = true;
+    try {
+      await expect(handler(message(7), undefined, { admit: async () => admitted(), currentBoardStore: store })).rejects.toThrow(/acquire timed out/);
+    } finally {
+      mocks.fetchLimiterTimeout = false;
+    }
+    expect(mocks.metrics.at(-1)).toMatchObject({ GamesFailed: 0, GamesDeferred: 1 });
+    expect(store.objects.size).toBe(0);
+
+    mocks.metrics.length = 0;
+    mocks.fetchError = 'BDL /odds/player_props game 101: provider 500';
+    mocks.pool = poolFor().pool;
+    try {
+      await expect(handler(message(8), undefined, { admit: async () => admitted(), currentBoardStore: store })).rejects.toThrow(/provider 500/);
+    } finally {
+      mocks.fetchError = '';
+    }
+    expect(mocks.metrics.at(-1)).toMatchObject({ GamesFailed: 1, GamesDeferred: 0 });
+  });
+
+  it('treats only a limiter timeout as a deferral', () => {
+    expect(isLimiterDeferral(new BdlRateLimitError('wait expired', 'timeout'))).toBe(true);
+    expect(isLimiterDeferral(new BdlRateLimitError('bad config', 'config'))).toBe(false);
+    expect(isLimiterDeferral(new BdlRateLimitError('coordination', 'coordination'))).toBe(false);
+    expect(isLimiterDeferral(new Error('BDL rate-limit acquire timed out'))).toBe(false);
+    expect(isLimiterDeferral(null)).toBe(false);
   });
 
   it('rejects an open cursor and a failed page before any object is written', async () => {
