@@ -28,6 +28,8 @@ describe('observability severity consolidation (R6C.1)', () => {
       'game_status_sync_missed_cycles',
       'player_props_controller_missed_cycles',
       'injuries_missed_cycles',
+      'nightly_missed_cycles',
+      'odds_missed_cycles',
     ]) {
       const body = block(alerts, 'aws_cloudwatch_metric_alarm', name);
       expect(body).toMatch(/treat_missing_data\s*=\s*"breaching"/);
@@ -54,5 +56,24 @@ describe('observability severity consolidation (R6C.1)', () => {
     expect(rollout).not.toContain('"nba-props-control-retention-lock-refusal"');
     expect(rollout).toMatch(/length\(local\.critical_alarm_names\) == 12/);
     expect(rollout).toMatch(/length\(local\.warning_alarm_names\) == 33/);
+  });
+
+  it('alarms on a missed nightly or finalizer day and a silent odds day, only while scheduled', () => {
+    const alerts = read('alerts.tf');
+    const finalizer = read('historical-finalizer.tf');
+    const expectations: Array<[string, string, RegExp, number]> = [
+      [alerts, 'nightly_missed_cycles', /local\.family_schedule_enabled\.nightly/, 26],
+      [alerts, 'odds_missed_cycles', /local\.family_schedule_enabled\.odds/, 10],
+      [finalizer, 'historical_finalizer_missed_cycles', /var\.historical_finalizer_enabled_schedule != ""/, 26],
+    ];
+    for (const [src, name, gate, hours] of expectations) {
+      const body = block(src, 'aws_cloudwatch_metric_alarm', name);
+      expect(body, name).toMatch(gate);
+      expect(body, name).toMatch(/treat_missing_data\s*=\s*"breaching"/);
+      expect(body, name).toMatch(/metric_name\s*=\s*"Invocations"/);
+      expect(body, name).toMatch(/period\s*=\s*3600/);
+      expect(body, name).toMatch(new RegExp(`evaluation_periods\\s*=\\s*${hours}\\b`));
+      expect(body, name).toMatch(/alarm_actions\s*=\s*local\.ingestion_alarm_actions/);
+    }
   });
 });

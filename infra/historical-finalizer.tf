@@ -396,6 +396,27 @@ resource "aws_cloudwatch_metric_alarm" "historical_finalizer_errors" {
   alarm_actions       = local.ingestion_alarm_actions
 }
 
+# One daily pass (02/04/06/08 or backlog at 11, America/New_York). 26 empty hours = a missed day.
+resource "aws_cloudwatch_metric_alarm" "historical_finalizer_missed_cycles" {
+  count               = var.historical_finalizer_enabled_schedule != "" ? 1 : 0
+  alarm_name          = "court-context-historical-finalizer-missed-cycles"
+  alarm_description   = "No historical-finalizer invocation for 26 hours while a daily finalizer schedule is enabled. Final games are not archived for research. Check today. Check the finalizer schedule and function. A later OK means invocations resumed, not that a game was published."
+  namespace           = "AWS/Lambda"
+  metric_name         = "Invocations"
+  statistic           = "Sum"
+  period              = 3600
+  evaluation_periods  = 26
+  datapoints_to_alarm = 26
+  threshold           = 1
+  comparison_operator = "LessThanThreshold"
+  treat_missing_data  = "breaching"
+  alarm_actions       = local.ingestion_alarm_actions
+
+  dimensions = {
+    FunctionName = aws_lambda_function.historical_finalizer.function_name
+  }
+}
+
 resource "aws_cloudwatch_metric_alarm" "historical_finalizer_db_failure" {
   alarm_name          = "court-context-historical-finalizer-database-failure"
   alarm_description   = "historical-finalizer logged a staged database failure. Connectivity, auth, lock, candidate query, or cleanup failed. Check the finalizer database stage log. A later OK only means this signal went quiet."
