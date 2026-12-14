@@ -47,11 +47,15 @@ describe('schedule context', () => {
     expect(deriveTeamSchedule({ teamId: 'okc', gameEtDate: GAME, season: '2026', games: [row({ etDate: '2026-10-30' })] })).toMatchObject({
       daysRest: 4,
     });
-    expect(line([row({ etDate: '2026-11-03' }), row({ etDate: '2026-11-02', homeTeamId: 'cle', awayTeamId: 'other' })])).toEqual({
+    expect(line([row({ etDate: '2026-11-03' }), row({ etDate: '2026-11-02', homeTeamId: 'cle', awayTeamId: 'other' })])).toMatchObject({
       status: 'ready',
       text: 'OKC on 2nd night of a back-to-back · CLE 1 day rest',
+      teams: {
+        away: { kind: 'rest', days_rest: 0, back_to_back: true, third_in_four: false },
+        home: { kind: 'rest', days_rest: 1, back_to_back: false, third_in_four: false },
+      },
     });
-    expect(line([row({ etDate: '2026-11-01' }), row({ etDate: '2026-11-01', homeTeamId: 'cle', awayTeamId: 'other' })])).toEqual({
+    expect(line([row({ etDate: '2026-11-01' }), row({ etDate: '2026-11-01', homeTeamId: 'cle', awayTeamId: 'other' })])).toMatchObject({
       status: 'ready',
       text: 'Both teams on 2 days rest',
     });
@@ -73,9 +77,13 @@ describe('schedule context', () => {
         homeAbbr: 'CHA',
         games,
       })
-    ).toEqual({
+    ).toMatchObject({
       status: 'ready',
       text: 'DET on 2nd night of a back-to-back (3rd in 4) · CHA 1 day rest',
+      teams: {
+        away: { kind: 'rest', days_rest: 0, back_to_back: true, third_in_four: true },
+        home: { kind: 'rest', days_rest: 1, back_to_back: false, third_in_four: false },
+      },
     });
   });
 
@@ -173,7 +181,7 @@ describe('schedule context', () => {
 
   it('does not call a coverage gap a season opener once opening week has passed', () => {
     expect(line([])).toEqual({ status: 'unavailable', text: 'Schedule context unavailable.' });
-    expect(line([row({ etDate: '2026-11-02', homeTeamId: 'cle' })])).toEqual({
+    expect(line([row({ etDate: '2026-11-02', homeTeamId: 'cle' })])).toMatchObject({
       status: 'ready',
       text: 'OKC: rest unavailable · CLE 1 day rest',
     });
@@ -192,7 +200,7 @@ describe('schedule context', () => {
     expect(deriveTeamSchedule({ teamId: 'okc', gameEtDate: '2026-10-20', season: '2099', games: [] })).toEqual({
       kind: 'unavailable',
     });
-    expect(line([], 'okc', 'cle', '2026-10-20')).toEqual({ status: 'ready', text: 'Both teams: season openers' });
+    expect(line([], 'okc', 'cle', '2026-10-20')).toMatchObject({ status: 'ready', text: 'Both teams: season openers' });
     expect(line([], 'okc', 'cle', '2026-10-25').text).toBe('Both teams: season openers');
     expect(line([], 'okc', 'cle', '2026-11-03')).toEqual({
       status: 'unavailable',
@@ -228,7 +236,7 @@ describe('schedule context', () => {
 
   it('says rest is unavailable when the previous game is missing, duplicated, or not a verified final', () => {
     expect(line(null)).toEqual({ status: 'unavailable', text: 'Schedule context unavailable.' });
-    expect(line([row({ etDate: '2026-11-03', homeTeamId: 'cle' })])).toEqual({
+    expect(line([row({ etDate: '2026-11-03', homeTeamId: 'cle' })])).toMatchObject({
       status: 'ready',
       text: 'OKC: rest unavailable · CLE on 2nd night of a back-to-back',
     });
