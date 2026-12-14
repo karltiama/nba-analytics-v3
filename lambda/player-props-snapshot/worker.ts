@@ -68,6 +68,17 @@ function parseMessage(body: string): WorkerMessage {
 /** Left for the DB writes, archive and run bookkeeping after the last provider page. */
 const PROVIDER_DEADLINE_MARGIN_MS = 60_000;
 
+/**
+ * A BDL permit wait that expired is a deferral, not a failed game. The handler still
+ * throws so SQS redelivers the message, and the DLQ alarm catches a game that never
+ * gets a permit. Counting it in GamesFailed paged on every busy 8 AM pull.
+ */
+export function isLimiterDeferral(error: unknown): boolean {
+  if (error == null || typeof error !== 'object') return false;
+  const candidate = error as { name?: unknown; code?: unknown };
+  return candidate.name === 'BdlRateLimitError' && candidate.code === 'timeout';
+}
+
 export const handler = async (
   event: SQSEvent,
   context?: Pick<Context, 'getRemainingTimeInMillis'>,
@@ -100,6 +111,7 @@ export const handler = async (
   const pool = getDbPool(env.dbUrl);
   let successCount = 0;
   let failCount = 0;
+  let deferredCount = 0;
   let promotedCount = 0;
   let postTipSkipped = 0;
   let archiveGapCount = 0;
@@ -125,13 +137,15 @@ export const handler = async (
           successCount++;
         }
       } catch (error) {
-        failCount++;
+        if (isLimiterDeferral(error)) deferredCount++;
+        else failCount++;
         emitCoverageMetric(
           'NBA/PlayerProps',
           { Component: 'WorkerBatch' },
           {
             GamesSucceeded: successCount,
             GamesFailed: failCount,
+            GamesDeferred: deferredCount,
             PostTipSkipped: postTipSkipped,
             ArchiveGap: archiveGapCount,
             ArchiveFailed: archiveFailedCount,
@@ -422,13 +436,15 @@ export const handler = async (
         );
         await finalizePullRunIfComplete(pool, msg.runId);
       }
-      failCount++;
+      if (isLimiterDeferral(error)) deferredCount++;
+      else failCount++;
       emitCoverageMetric(
         'NBA/PlayerProps',
         { Component: 'WorkerBatch' },
         {
           GamesSucceeded: successCount,
           GamesFailed: failCount,
+          GamesDeferred: deferredCount,
           PostTipSkipped: postTipSkipped,
           ArchiveGap: archiveGapCount,
           ArchiveFailed: archiveFailedCount,
@@ -448,6 +464,7 @@ export const handler = async (
     {
       GamesSucceeded: successCount,
       GamesFailed: failCount,
+      GamesDeferred: deferredCount,
       PostTipSkipped: postTipSkipped,
       ArchiveGap: archiveGapCount,
       ArchiveFailed: archiveFailedCount,
