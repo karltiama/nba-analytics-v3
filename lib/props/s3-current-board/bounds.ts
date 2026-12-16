@@ -26,12 +26,13 @@ export const CURRENT_BOARD_CACHE_MAX_DECODED_BYTES = 32 * 1024 * 1024;
 
 /**
  * Total retained decompressed JSON bytes across the shared cache.
- * Observed boards are about 2.6 MB. Props Explorer reads every game on the slate
- * plus each game's previous board, so a 15-game night needs about 30 entries.
- * With room for only about twelve, a full-slate read evicted its own entries in
- * LRU order and every request missed. 96 MiB holds about 36 observed boards.
+ * Boards observed on a December 2026 slate were 4 to 6 MB each. Props Explorer
+ * reads every game on the slate plus each game's previous board, so a 15-game
+ * night needs about 30 entries (~180 MB). With a smaller budget, a full-slate
+ * read evicts its own entries in LRU order and every request misses.
+ * Entries are stored without raw_json, so heap held is well under this count.
  */
-export const CURRENT_BOARD_CACHE_TOTAL_DECODED_BYTES = 96 * 1024 * 1024;
+export const CURRENT_BOARD_CACHE_TOTAL_DECODED_BYTES = 192 * 1024 * 1024;
 
 export const CURRENT_BOARD_DECODE_LIMITS = {
   maxCompressedBytes: CURRENT_BOARD_MAX_COMPRESSED_BYTES,
