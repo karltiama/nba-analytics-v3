@@ -186,17 +186,21 @@ export async function serveLivePropsFromCurrentBoard(input: GetPlayerPropsForExp
 
   const boards: Array<{ game: GameIdentity; board: Extract<CurrentBoardResponse, { available: true }> }> = [];
   const unavailableGames: HistoricalUnavailableGame[] = [];
-  for (const game of games) {
-    const board = await readCurrentBoard({
-      store,
-      gameId: game.gameId,
-      now: input.now.toISOString(),
-      includeStale: true,
-      includePrevious: true,
-    });
+  // Each game is an independent chain of S3 reads. Reading them together keeps the request
+  // near one game's latency instead of the sum over the slate. Results keep slate order.
+  const now = input.now.toISOString();
+  const reads = await Promise.all(games.map((game) => readCurrentBoard({
+    store,
+    gameId: game.gameId,
+    now,
+    includeStale: true,
+    includePrevious: true,
+  })));
+  games.forEach((game, index) => {
+    const board = reads[index];
     if (board.available) boards.push({ game, board });
     else unavailableGames.push({ gameId: game.gameId, reason: board.reason });
-  }
+  });
   const playerIds = [...new Set(boards.flatMap((item) => item.board.rows.map((row) => row.playerId)))];
   const names = new Map<string, string | null>();
   if (playerIds.length > 0) {

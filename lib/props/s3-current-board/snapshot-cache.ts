@@ -1,5 +1,5 @@
 import type { PlayerPropArchiveEnvelope } from '@/lambda/player-props-snapshot/src/player-prop-snapshot-archive';
-import { CURRENT_BOARD_CACHE_MAX_DECODED_BYTES } from './bounds';
+import { CURRENT_BOARD_CACHE_MAX_DECODED_BYTES, CURRENT_BOARD_CACHE_TOTAL_DECODED_BYTES } from './bounds';
 
 export type VerifiedSnapshot = {
   archiveKey: string;
@@ -33,7 +33,14 @@ export class VerifiedSnapshotCache {
   private readonly pending = new Map<string, Promise<VerifiedSnapshot | null>>();
   private retainedBytes = 0;
 
-  constructor(private readonly maxDecodedBytes: number) {}
+  /**
+   * maxDecodedBytes is the total budget. maxEntryBytes (default: the total) is the largest
+   * single snapshot that may be retained; a larger one is served and not stored.
+   */
+  constructor(
+    private readonly maxDecodedBytes: number,
+    private readonly maxEntryBytes: number = maxDecodedBytes,
+  ) {}
 
   get retained(): number {
     return this.retainedBytes;
@@ -56,7 +63,7 @@ export class VerifiedSnapshotCache {
 
   remember(snapshot: VerifiedSnapshot): boolean {
     if (!Number.isFinite(snapshot.decodedBytes) || snapshot.decodedBytes < 0) return false;
-    if (snapshot.decodedBytes > this.maxDecodedBytes) return false;
+    if (snapshot.decodedBytes > this.maxDecodedBytes || snapshot.decodedBytes > this.maxEntryBytes) return false;
     const key = snapshotCacheKey(snapshot.archiveKey, snapshot.envelopeChecksum);
     const existing = this.entries.get(key);
     if (existing) {
@@ -122,7 +129,7 @@ export class VerifiedSnapshotCache {
 let shared: VerifiedSnapshotCache | null = null;
 
 export function sharedVerifiedSnapshotCache(): VerifiedSnapshotCache {
-  shared ??= new VerifiedSnapshotCache(CURRENT_BOARD_CACHE_MAX_DECODED_BYTES);
+  shared ??= new VerifiedSnapshotCache(CURRENT_BOARD_CACHE_TOTAL_DECODED_BYTES, CURRENT_BOARD_CACHE_MAX_DECODED_BYTES);
   return shared;
 }
 
