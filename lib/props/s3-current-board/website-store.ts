@@ -33,6 +33,11 @@ export function currentBoardCredentialProvider(
   return createProvider(CURRENT_BOARD_READ_ROLE_ARN);
 }
 
+/** Local `next dev` only. Every Vercel deployment and every production build is excluded. */
+export function isLocalDevelopment(env: { [name: string]: string | undefined }): boolean {
+  return env.NODE_ENV === 'development' && env.VERCEL === undefined;
+}
+
 export function openWebsiteCurrentBoardStore(args: {
   env?: { [name: string]: string | undefined };
   credentials?: CredentialProvider;
@@ -46,13 +51,15 @@ export function openWebsiteCurrentBoardStore(args: {
       client: args.client,
     });
   }
-  const credentials = args.credentials ?? currentBoardCredentialProvider(args.env ?? process.env);
-  if (!credentials) throw new Error('current_board_config_rejected');
+  const env = args.env ?? process.env;
+  const credentials = args.credentials ?? currentBoardCredentialProvider(env);
+  if (!credentials && !isLocalDevelopment(env)) throw new Error('current_board_config_rejected');
   return createAwsCurrentBoardStore({
     bucket: CURRENT_BOARD_BUCKET,
     region: CURRENT_BOARD_REGION,
     readOnly: true,
-    client: new S3Client({ region: CURRENT_BOARD_REGION, credentials }),
+    // Without explicit credentials (local development) the SDK uses the developer's own AWS login.
+    client: new S3Client({ region: CURRENT_BOARD_REGION, ...(credentials ? { credentials } : {}) }),
   });
 }
 
