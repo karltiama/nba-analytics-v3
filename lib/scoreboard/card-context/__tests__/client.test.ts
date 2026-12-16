@@ -58,6 +58,7 @@ describe('card context client', () => {
       injuryStatus: 'unavailable',
       injuryTeams: null,
       asOfLabel: null,
+      asOf: '2026-11-02T21:00:00.000Z',
     });
 
     const none = readCardContextPayload({

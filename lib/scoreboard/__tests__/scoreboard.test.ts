@@ -822,6 +822,14 @@ describe('isolation: preseason observations cannot reach modeling tables', () =>
         expect(code, f).not.toMatch(/display\.scoreboard_/);
         continue;
       }
+      if (f === 'lib/scoreboard/card-context/story-load.ts') {
+        // The pregame story's facts. Read-only, and the same module limits as load.ts below.
+        expect(code, f).not.toMatch(/\b(INSERT|UPDATE|DELETE|MERGE)\b/i);
+        expect(code, f).toMatch(/FROM analytics\.game_odds_history/);
+        expect(code, f).not.toMatch(/display\.scoreboard_/);
+        expect(code, f).not.toMatch(/@\/lib\/(betting\/projection|wowy|backtesting|context-projection|context-center|players|analytics|postgame)/);
+        continue;
+      }
       if (f === 'lib/scoreboard/card-context/load.ts') {
         expect(code, f).not.toMatch(/\b(INSERT|UPDATE|DELETE|MERGE)\b/i);
         expect(code, f).toMatch(/FROM analytics\.games/);

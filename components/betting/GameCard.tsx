@@ -7,6 +7,8 @@ import { scoreboardMatchupHref } from '@/lib/pregame-matchup/href';
 import { twoWayMarketDisplay } from '@/lib/betting/market-probability';
 import { TeamLogo } from '@/components/nba/TeamLogo';
 import { MarketProbability } from '@/components/betting/MarketProbability';
+import { PregameStoryBody, restNote } from '@/components/betting/PregameStory';
+import { RestNoteSkeleton } from '@/components/betting/skeletons';
 import { RESULT_UNAVAILABLE, type PresentedGame } from '@/lib/scoreboard/present';
 import type { StatLeader } from '@/lib/scoreboard/game-pulse';
 import type {
@@ -14,6 +16,7 @@ import type {
   CardInjuryPlayer,
   CardInjuryTeam,
   CardRestTeams,
+  CardStory,
   CardTeamRest,
 } from '@/lib/scoreboard/card-context/client';
 
@@ -99,7 +102,13 @@ export interface Game {
     injuryStatus?: CardInjuryLineStatus | null;
     injuryTeams?: CardInjuryTeam[] | null;
     asOfLabel?: string | null;
+    /** The headline and its numbers. Present means the card leads with them. */
+    story?: CardStory;
   };
+  /** The story is loading, so the card holds its space instead of drawing the plain layout first. */
+  storyPending?: boolean;
+  /** Stored prices are still loading, so a missing line does not mean none are posted. */
+  oddsPending?: boolean;
 }
 
 interface GameCardProps {
@@ -479,6 +488,11 @@ export function GameCard({
     scoreboardPresentation && contextKind === 'pregame' && game.pregameContext?.schedule && game.pregameContext.injuries
       ? game.pregameContext
       : null;
+  const story = phase === 'pregame' ? pregameLines?.story ?? null : null;
+  const storyMode = phase === 'pregame' && !samplePreview && Boolean(story || game.storyPending);
+  const storyRest = story
+    ? restNote(pregameLines?.restTeams ?? null, game.awayTeam.abbreviation, game.homeTeam.abbreviation)
+    : null;
   const contextText = pregameLines
     ? undefined
     : !scoreboardPresentation || !inPlay
@@ -511,8 +525,9 @@ export function GameCard({
 
   return (
     <div
-      className={`bg-white border border-[#DCE9EA] rounded-2xl shadow-sm overflow-hidden${scoreboardPresentation ? ' h-full' : ''}`}
+      className={`bg-white border border-[#DCE9EA] rounded-2xl shadow-sm overflow-hidden${scoreboardPresentation ? ' h-full' : ''}${storyMode ? ' flex flex-col' : ''}`}
       data-game-id={game.id}
+      aria-busy={storyMode && !story ? true : undefined}
       data-presentation={presentation}
       data-betting={schedulePreview ? (showPreviewMarkets ? 'visible' : 'hidden') : inPlay ? 'hidden' : 'visible'}
       data-final={board ? (board.isFinal ? 'true' : 'false') : undefined}
@@ -589,6 +604,10 @@ export function GameCard({
             >
               {board.statusLabel}
             </span>
+          ) : storyMode ? (
+            <span className="type-secondary block min-h-5 whitespace-nowrap" data-rest-note title={pregameLines?.schedule ?? undefined}>
+              {story ? storyRest : <RestNoteSkeleton />}
+            </span>
           ) : scoreboardPresentation ? (
             <span className="type-secondary inline-flex items-center gap-0.5 whitespace-nowrap" data-season-label>
               {board ? `NBA · ${board.seasonLabel}` : 'NBA'}
@@ -611,6 +630,10 @@ export function GameCard({
         </div>
       </div>
 
+      {storyMode ? (
+        <PregameStoryBody game={game} story={story} market={marketDisplay} hasOdds={hasOdds} />
+      ) : (
+      <>
       {showScoreline && !scoreboardPresentation && (
         <div className="px-5 sm:px-6 pt-4">
           <div className="text-center py-3 rounded-xl bg-[#F8FBFA] border border-[#DCE9EA]">
@@ -838,7 +861,16 @@ export function GameCard({
         </p>
       ) : null}
 
-      <div className="px-5 sm:px-6 pb-5 flex flex-col sm:flex-row gap-2.5">
+      </>
+      )}
+
+      <div
+        className={
+          storyMode
+            ? 'mt-auto grid grid-cols-2 gap-2 px-4 pb-4 pt-4 sm:px-5'
+            : 'px-5 sm:px-6 pb-5 flex flex-col sm:flex-row gap-2.5'
+        }
+      >
         {!scoreboardPresentation ? (
           <>
         <Link

@@ -232,7 +232,13 @@ export function buildInjuryLine(input: {
   const teamResolved = (teamId: string) => {
     const rows = teamRows.filter((player) => player.teamId === teamId);
     if (rows.length === 0) return feedFresh || authoritative.length > 0;
-    return rows.some(isAuthoritative);
+    // A team whose listed players are all cleared has a current report with nobody out.
+    return rows.some((player) => {
+      if (isAuthoritative(player)) return true;
+      const at = parseInjurySnapshotAt(player.snapshotAt);
+      const cleared = (player.status ?? '').trim().toLowerCase() === 'available';
+      return cleared && at != null && isInjurySnapshotFresh(at, input.env, input.now);
+    });
   };
   if (!teamResolved(input.away.teamId) || !teamResolved(input.home.teamId)) return unavailable();
 
