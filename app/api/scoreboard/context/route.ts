@@ -2,10 +2,12 @@ import { NextResponse, type NextRequest } from 'next/server';
 import { requireBettingAuth } from '@/lib/auth/require-betting-auth';
 import { serveCardContext } from '@/lib/scoreboard/card-context/serve';
 import { createPgScoreboardStore } from '@/lib/scoreboard/store';
-import { loadCardPropLines } from '@/lib/props/card-prop-lines';
+import { createCardPropLinesLoader } from '@/lib/props/card-prop-lines';
 import { websiteCurrentBoardStore } from '@/lib/props/s3-current-board/website-store';
 
 export const dynamic = 'force-dynamic';
+
+const cardPropLines = createCardPropLinesLoader(() => websiteCurrentBoardStore());
 
 export async function GET(request: NextRequest) {
   const auth = await requireBettingAuth(request);
@@ -25,10 +27,7 @@ export async function GET(request: NextRequest) {
       const queried = await pool.query(text, params);
       return queried.rows as Record<string, unknown>[];
     },
-    loadPropLines: async (gameId) => {
-      const store = websiteCurrentBoardStore();
-      return store ? loadCardPropLines(store, gameId, now) : null;
-    },
+    loadPropLines: async (gameId) => cardPropLines(gameId, now),
   });
 
   return auth.withAuthCookies(

@@ -9,6 +9,7 @@ import { parseMinutes } from '@/lib/scoreboard/box-verify';
 import type { StoredScoreboardGame } from '@/lib/scoreboard/contract';
 import {
   buildInjuryLine,
+  CURRENT_SEASON_MIN_GAMES,
   injuryLastName,
   PRIOR_BASELINE_SEASON,
   type InjuryLine,
@@ -74,27 +75,37 @@ FROM analytics.player_injury_status_current
 `.trim();
 
 /**
- * Current-season rows are selected by season_phase. Prior-season rows are selected by the
- * 2025–26 regular-season ET date window instead: games before 2026–27 are stored with
- * season_phase 'UNCLASSIFIED', so a phase filter would drop every prior baseline.
- * Params: player ids, current seasons, prior season, prior open (incl.), prior postseason start (excl.), prior Cup Final.
+ * This season's lines for the listed players, up to now. `before_date` marks games before the slate
+ * date, which is what the story averages. Params: player ids, current seasons, slate date.
  */
-export const BASELINE_LOGS_SQL = `
-SELECT player_id, team_id, season, season_phase, minutes, prior_regular
-FROM (
-  SELECT pgl.player_id, pgl.team_id, g.season AS season, g.season_phase, pgl.minutes,
-         (g.season = $3
-           AND (g.start_time AT TIME ZONE 'America/New_York')::date >= $4::date
-           AND (g.start_time AT TIME ZONE 'America/New_York')::date < $5::date
-           AND (g.start_time AT TIME ZONE 'America/New_York')::date <> $6::date) AS prior_regular
-  FROM analytics.player_game_logs pgl
-  JOIN analytics.games g ON g.game_id = pgl.game_id
-  WHERE pgl.player_id = ANY($1::text[])
-    AND g.status = 'Final'
-    AND g.start_time IS NOT NULL
-    AND (g.season = ANY($2::text[]) OR g.season = $3)
-) logs
-WHERE prior_regular OR (season = ANY($2::text[]) AND season_phase IN ('REGULAR', 'IST'))
+export const CURRENT_LOGS_SQL = `
+SELECT pgl.player_id, pgl.team_id, pgl.game_id, g.season AS season, pgl.minutes, pgl.points,
+       ((g.start_time AT TIME ZONE 'America/New_York')::date < $3::date) AS before_date
+FROM analytics.player_game_logs pgl
+JOIN analytics.games g ON g.game_id = pgl.game_id
+WHERE pgl.player_id = ANY($1::text[])
+  AND g.season = ANY($2::text[])
+  AND g.status = 'Final'
+  AND g.season_phase IN ('REGULAR', 'IST')
+  AND g.start_time IS NOT NULL
+`.trim();
+
+/**
+ * Prior-season minutes, read only for players without enough games this season. Rows are selected by
+ * the 2025–26 regular-season ET date window: games before 2026–27 are stored with season_phase
+ * 'UNCLASSIFIED', so a phase filter would drop every prior baseline.
+ * Params: player ids, prior season, prior open (incl.), prior postseason start (excl.), prior Cup Final.
+ */
+export const PRIOR_LOGS_SQL = `
+SELECT pgl.player_id, pgl.minutes
+FROM analytics.player_game_logs pgl
+JOIN analytics.games g ON g.game_id = pgl.game_id
+WHERE pgl.player_id = ANY($1::text[])
+  AND g.season = $2
+  AND g.status = 'Final'
+  AND (g.start_time AT TIME ZONE 'America/New_York')::date >= $3::date
+  AND (g.start_time AT TIME ZONE 'America/New_York')::date < $4::date
+  AND (g.start_time AT TIME ZONE 'America/New_York')::date <> $5::date
 `.trim();
 
 /** Prior-season regular-season window, from the canonical season calendar. */
@@ -182,6 +193,8 @@ export type CardContextFacts = {
   analyticsIds: Map<string, string>;
   /** Null when the injury or minutes read failed. */
   players: PlayerInjuryInput[] | null;
+  /** The listed players' CURRENT_LOGS_SQL rows, so the story does not read them again. */
+  currentLogs: Record<string, unknown>[];
 };
 
 export async function loadCardContext(input: CardContextInput): Promise<Record<string, CardContextEntry>> {
@@ -193,7 +206,7 @@ export async function loadCardContextFacts(input: CardContextInput): Promise<Car
   const date = dated[0]?.etDate ?? '';
   const games = dated.filter((game) => game.etDate === date);
   const out: Record<string, CardContextEntry> = {};
-  if (games.length === 0) return { entries: out, analyticsIds: new Map(), players: null };
+  if (games.length === 0) return { entries: out, analyticsIds: new Map(), players: null, currentLogs: [] };
   const teamIds = [...new Set(games.flatMap((game) => [game.homeTeamId, game.visitorTeamId].filter(Boolean)))];
   const seasons = [...new Set(games.map((game) => String(game.season)))];
 
@@ -241,36 +254,39 @@ export async function loadCardContextFacts(input: CardContextInput): Promise<Car
   const playerIds = injuryRows
     ? [...new Set(injuryRows.map((row) => text(row.player_id)).filter(Boolean))]
     : [];
-  const logRows =
+  const currentRows =
     injuryRows && playerIds.length > 0
-      ? await read(input.query, BASELINE_LOGS_SQL, [playerIds, seasons, ...priorBaselineParams()])
+      ? await read(input.query, CURRENT_LOGS_SQL, [playerIds, seasons, date])
       : injuryRows
         ? []
         : null;
 
   const current = new Map<string, LogTotals>();
   const prior = new Map<string, LogTotals>();
-  if (logRows) {
-    for (const row of logRows) {
-      const playerId = text(row.player_id);
-      const teamId = text(row.team_id);
-      const season = text(row.season);
-      const phase = text(row.season_phase).toUpperCase();
-      if (!playerId || !season) continue;
-      const currentPhase = phase === 'REGULAR' || phase === 'IST';
-      if (currentPhase && seasons.includes(season) && teamId) {
-        const key = `${playerId}|${teamId}|${season}`;
-        const bucket = current.get(key) ?? { games: 0, minutes: 0 };
-        addMinutes(bucket, row.minutes);
-        current.set(key, bucket);
-      }
-      // Prior-season membership comes from the ET date window in SQL, not season_phase.
-      if (season === PRIOR_BASELINE_SEASON && (row.prior_regular === true || row.prior_regular === 't')) {
-        const bucket = prior.get(playerId) ?? { games: 0, minutes: 0 };
-        addMinutes(bucket, row.minutes);
-        prior.set(playerId, bucket);
-      }
-    }
+  for (const row of currentRows ?? []) {
+    const key = `${text(row.player_id)}|${text(row.team_id)}|${text(row.season)}`;
+    const bucket = current.get(key) ?? { games: 0, minutes: 0 };
+    addMinutes(bucket, row.minutes);
+    current.set(key, bucket);
+  }
+  // The 2025–26 average is used only under the current-season floor, so only those players are read.
+  const priorIds = playerIds.filter((playerId) =>
+    (injuryRows ?? []).some(
+      (row) =>
+        text(row.player_id) === playerId &&
+        seasons.some((season) => (current.get(`${playerId}|${text(row.team_id)}|${season}`)?.games ?? 0) < CURRENT_SEASON_MIN_GAMES)
+    )
+  );
+  const logRows = currentRows
+    ? priorIds.length > 0
+      ? await read(input.query, PRIOR_LOGS_SQL, [priorIds, ...priorBaselineParams()])
+      : []
+    : null;
+  for (const row of logRows ?? []) {
+    const playerId = text(row.player_id);
+    const bucket = prior.get(playerId) ?? { games: 0, minutes: 0 };
+    addMinutes(bucket, row.minutes);
+    prior.set(playerId, bucket);
   }
 
   const players: PlayerInjuryInput[] | null =
@@ -364,5 +380,5 @@ export async function loadCardContextFacts(input: CardContextInput): Promise<Car
       .filter((row) => matches.get(text(row.scoreboard_game_id)) === 1 && text(row.analytics_game_id))
       .map((row) => [text(row.scoreboard_game_id), text(row.analytics_game_id)])
   );
-  return { entries: out, analyticsIds, players };
+  return { entries: out, analyticsIds, players, currentLogs: currentRows ?? [] };
 }
