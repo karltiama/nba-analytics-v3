@@ -16,8 +16,9 @@ export async function loadS3CurrentLegQuotes(args: {
   const store = args.store ?? defaultCurrentBoardStore();
   const gameIds = [...new Set(args.legs.map((leg) => leg.gameId))];
   const rows: CurrentPropPriceRow[] = [];
-  for (const gameId of gameIds) {
-    const board = await readCurrentBoard({ store, gameId, now: args.now.toISOString() });
+  const now = args.now.toISOString();
+  const boards = await Promise.all(gameIds.map((gameId) => readCurrentBoard({ store, gameId, now })));
+  for (const board of boards) {
     if (!board.available) continue;
     for (const row of board.rows) {
       if (row.line == null || row.oddsAmerican == null) continue;

@@ -401,6 +401,55 @@ describe('F39C current board adapter', () => {
     expect(parlay).not.toContain('includePrevious');
   });
 
+  it('reads every slate game together and serves repeat requests without re-reading archives', async () => {
+    process.env.CURRENT_PROPS_SOURCE = 's3';
+    const store = new InMemoryPrototypeStore();
+    await publishGame(store, 501, 2, [row(501, 10, '22.5', -115, -105)]);
+    await publishGame(store, 501, 4, [row(501, 10, '22.5', -120, -100)], '2026-11-23T22:04:00.000Z');
+    await publishGame(store, 502, 3, [row(502, 20, '8.5', -110, -110)]);
+    await publishGame(store, 502, 5, [row(502, 20, '8.5', -105, -115)], '2026-11-23T22:04:00.000Z');
+    const gets: string[] = [];
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const original = store.get.bind(store);
+    store.get = async (key: string) => {
+      gets.push(key);
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      try {
+        await new Promise((resolve) => setTimeout(resolve, 1));
+        return await original(key);
+      } finally {
+        inFlight -= 1;
+      }
+    };
+    mockQuery.mockImplementation(async (sql: string) => {
+      if (/FROM analytics\.games/i.test(sql)) {
+        return [
+          { game_id: '501', start_time: TIP, away_abbr: 'BOS', home_abbr: 'NYK' },
+          { game_id: '502', start_time: TIP, away_abbr: 'LAL', home_abbr: 'DEN' },
+        ];
+      }
+      if (/player_props_current|player_prop_snapshots|player_prop_game_runs/i.test(sql)) throw new Error('postgres props read');
+      return [];
+    });
+    const request = { dateEt: GAME_DATE, todayEt: GAME_DATE, now: NOW, limit: 100, offset: 0, store };
+
+    gets.length = 0;
+    const first = await getPlayerPropsForExplorer(request);
+    expect(new Set(first.rows.map((item) => item.gameId))).toEqual(new Set(['501', '502']));
+    expect(first.rows.every((item) => item.movement != null)).toBe(true);
+    // Both games' chains (current and previous) overlap rather than running one after another.
+    expect(maxInFlight).toBeGreaterThanOrEqual(4);
+    expect(gets.filter((key) => key.endsWith('.json.gz'))).toHaveLength(4);
+
+    gets.length = 0;
+    const second = await getPlayerPropsForExplorer(request);
+    expect(second.rows).toEqual(first.rows);
+    // Pointers and manifests are re-read; verified current and previous archives come from the cache.
+    expect(gets.filter((key) => key.endsWith('.json.gz'))).toHaveLength(0);
+  });
+
   it('leaves the PostgreSQL reader in place when the flag is unset and records no market writes', async () => {
     expect(currentPropsSource()).toBe('postgres');
     expect(currentPropsSource({ CURRENT_PROPS_SOURCE: 's3' })).toBe('s3');

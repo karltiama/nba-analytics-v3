@@ -17,13 +17,22 @@ export const CURRENT_BOARD_MAX_COMPRESSED_BYTES = 16 * 1024 * 1024;
 export const CURRENT_BOARD_MAX_UNCOMPRESSED_BYTES = 48 * 1024 * 1024;
 
 /**
- * Retained decompressed JSON bytes, not V8 heap size and not age.
+ * Largest single board the cache retains, in decompressed JSON bytes (not V8 heap).
  * A parsed envelope and its clone use more heap than this count.
  * A legal board larger than this is returned and not stored.
- * Observed boards are about 2.6 MB, so this holds about twelve of them.
  * A publisher-max board is about 34 MB of JSON, so it is served and not retained.
  */
 export const CURRENT_BOARD_CACHE_MAX_DECODED_BYTES = 32 * 1024 * 1024;
+
+/**
+ * Total retained decompressed JSON bytes across the shared cache.
+ * Boards observed on a December 2026 slate were 4 to 6 MB each. Props Explorer
+ * reads every game on the slate plus each game's previous board, so a 15-game
+ * night needs about 30 entries (~180 MB). With a smaller budget, a full-slate
+ * read evicts its own entries in LRU order and every request misses.
+ * Entries are stored without raw_json, so heap held is well under this count.
+ */
+export const CURRENT_BOARD_CACHE_TOTAL_DECODED_BYTES = 192 * 1024 * 1024;
 
 export const CURRENT_BOARD_DECODE_LIMITS = {
   maxCompressedBytes: CURRENT_BOARD_MAX_COMPRESSED_BYTES,

@@ -106,6 +106,32 @@ function movementFor(entry: ListedRow): { movement: PropsExplorerMovement | null
   }, history));
 }
 
+/** Same game, player, prop, market, and line; any side and book. */
+function lineKey(entry: ListedRow): string {
+  return [
+    entry.game.gameId,
+    entry.row.playerId,
+    entry.row.propType,
+    entry.row.marketType.toLowerCase(),
+    entry.row.line ?? '',
+  ].join('\u0000');
+}
+
+/**
+ * Groups the slate by line so per-row comparisons scan a handful of quotes instead of the
+ * whole slate (~90k rows on a full night).
+ */
+function indexByLine(universe: readonly ListedRow[]): Map<string, ListedRow[]> {
+  const index = new Map<string, ListedRow[]>();
+  for (const entry of universe) {
+    const key = lineKey(entry);
+    const group = index.get(key);
+    if (group) group.push(entry);
+    else index.set(key, [entry]);
+  }
+  return index;
+}
+
 function comparisonRows(universe: readonly ListedRow[], entry: ListedRow, books: readonly string[]): ListedRow[] {
   return universe.filter((other) =>
     sameQuote(entry, other)
@@ -186,17 +212,21 @@ export async function serveLivePropsFromCurrentBoard(input: GetPlayerPropsForExp
 
   const boards: Array<{ game: GameIdentity; board: Extract<CurrentBoardResponse, { available: true }> }> = [];
   const unavailableGames: HistoricalUnavailableGame[] = [];
-  for (const game of games) {
-    const board = await readCurrentBoard({
-      store,
-      gameId: game.gameId,
-      now: input.now.toISOString(),
-      includeStale: true,
-      includePrevious: true,
-    });
+  // Each game is an independent chain of S3 reads. Reading them together keeps the request
+  // near one game's latency instead of the sum over the slate. Results keep slate order.
+  const now = input.now.toISOString();
+  const reads = await Promise.all(games.map((game) => readCurrentBoard({
+    store,
+    gameId: game.gameId,
+    now,
+    includeStale: true,
+    includePrevious: true,
+  })));
+  games.forEach((game, index) => {
+    const board = reads[index];
     if (board.available) boards.push({ game, board });
     else unavailableGames.push({ gameId: game.gameId, reason: board.reason });
-  }
+  });
   const playerIds = [...new Set(boards.flatMap((item) => item.board.rows.map((row) => row.playerId)))];
   const names = new Map<string, string | null>();
   if (playerIds.length > 0) {
@@ -219,17 +249,20 @@ export async function serveLivePropsFromCurrentBoard(input: GetPlayerPropsForExp
   const sortRaw = (input.sort || 'snapshot_at').toLowerCase();
   const sort = sortRaw === 'edge' ? 'snapshot_at' : sortRaw;
   const direction = input.dirAsc ? 1 : -1;
+  const observedMs = new Map(boards.map((item) => [item.board, Date.parse(item.board.observedAt)]));
   listed.sort((left, right) => {
     if (sort === 'odds_american') return direction * ((left.row.oddsAmerican ?? 0) - (right.row.oddsAmerican ?? 0));
-    return direction * (Date.parse(left.board.observedAt) - Date.parse(right.board.observedAt));
+    return direction * ((observedMs.get(left.board) ?? NaN) - (observedMs.get(right.board) ?? NaN));
   });
 
   const books = selectedBooks(input);
   const priceScope = priceScopeForBooks(books);
   const totalMatching = listed.length;
   const page = listed.slice(input.offset, input.offset + input.limit);
+  const byLine = indexByLine(universe);
   const rows: PropsExplorerRow[] = page.map((entry) => {
-    const sameLine = comparisonRows(universe, entry, books);
+    const lineGroup = byLine.get(lineKey(entry)) ?? [];
+    const sameLine = comparisonRows(lineGroup, entry, books);
     const distinctBooks = new Set(sameLine.map((other) => other.row.sportsbook.trim().toLowerCase()));
     const best = sameLine.slice().sort((a, b) => (decimalFromAmerican(b.row.oddsAmerican) ?? 0) - (decimalFromAmerican(a.row.oddsAmerican) ?? 0))[0];
     const decimals = sameLine.map((item) => decimalFromAmerican(item.row.oddsAmerican)).filter((value): value is number => value != null);
@@ -248,7 +281,7 @@ export async function serveLivePropsFromCurrentBoard(input: GetPlayerPropsForExp
           marketWide: priceScope === 'market',
         };
     const offerP = entry.row.impliedProbability ?? null;
-    const oppositeP = oppositeImplied(universe, entry);
+    const oppositeP = oppositeImplied(lineGroup, entry);
     const movement = movementFor(entry);
     return {
       gameId: entry.game.gameId,

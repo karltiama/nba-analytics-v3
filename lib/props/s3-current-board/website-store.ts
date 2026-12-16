@@ -63,13 +63,30 @@ export function openWebsiteCurrentBoardStore(args: {
   });
 }
 
+let processStore: CurrentBoardStore | null = null;
+
+/**
+ * One store (and S3 client) per server process for the default production/dev configuration.
+ * A fresh client per request re-resolves credentials every time: on Vercel that is a new
+ * role session exchange, and locally it re-reads the developer's AWS login.
+ */
+function processWebsiteCurrentBoardStore(): CurrentBoardStore {
+  processStore ??= openWebsiteCurrentBoardStore({ env: process.env });
+  return processStore;
+}
+
+export function resetWebsiteCurrentBoardStoreForTests(): void {
+  processStore = null;
+}
+
 /** No store, and therefore no S3 client, unless the current-board flag is exactly "s3". */
 export function websiteCurrentBoardStore(
   env: { [name: string]: string | undefined } = process.env,
-  open: (args: { env: { [name: string]: string | undefined } }) => CurrentBoardStore = (args) =>
-    openWebsiteCurrentBoardStore({ env: args.env })
+  open?: (args: { env: { [name: string]: string | undefined } }) => CurrentBoardStore
 ): CurrentBoardStore | undefined {
   const source: CurrentPropsSource = currentPropsSource(env);
   if (source !== 's3') return undefined;
-  return open({ env });
+  if (open) return open({ env });
+  if (env === process.env) return processWebsiteCurrentBoardStore();
+  return openWebsiteCurrentBoardStore({ env });
 }
