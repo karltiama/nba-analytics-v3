@@ -18,7 +18,7 @@ import {
 import { GettingStartedChecklist } from '@/components/onboarding/GettingStartedChecklist';
 import { BetFeed } from '@/components/feed/BetFeed';
 import { ExistingUserPrompt } from '@/components/onboarding/ProductTourDialog';
-import { GameCardSkeleton } from '@/components/betting/skeletons';
+import { GameCardSkeleton, SlateFreshnessSkeleton } from '@/components/betting/skeletons';
 import { LiveUpdatesBar, LiveUpdatesPanel, type LiveUpdatesStatus } from '@/components/betting/LiveUpdates';
 import { PUBLIC_FOUNDING_PRO_PURCHASE_CTA } from '@/components/betting/FoundingProUpgradeLink';
 import { filterSlateGames } from '@/lib/betting/slate-filters';
@@ -356,8 +356,9 @@ export default function BettingDashboard(props: PageProps) {
 
   const previewList = previewActive && previewState === 'ready' ? previewGames ?? [] : slateGames;
   const listGames = previewList.map((game) => {
-    const withOdds = applyStoredOdds(game, storedOdds[game.id]);
-    if (previewActive) return withOdds;
+    const priced = applyStoredOdds(game, storedOdds[game.id]);
+    if (previewActive) return priced;
+    const withOdds = oddsQuery.isLoading ? { ...priced, oddsPending: true } : priced;
     if (!cardContext) return contextQuery.isLoading ? { ...withOdds, storyPending: true } : withOdds;
     const ctx = cardContext[game.id];
     return ctx ? { ...withOdds, pregameContext: ctx } : withOdds;
@@ -370,6 +371,10 @@ export default function BettingDashboard(props: PageProps) {
           injuriesAt: Object.values(cardContext).map((context) => context.asOf),
         })
       : null;
+
+  const freshnessPending =
+    !previewActive &&
+    (scoreboardAvailability === 'loading' || (contextQuery.isLoading && applicablePregameIds.length > 0));
 
   const filteredGames = filterSlateGames({
     games: listGames,
@@ -463,6 +468,8 @@ export default function BettingDashboard(props: PageProps) {
                   <p className="type-secondary" data-slate-freshness>
                     {slateFreshness}
                   </p>
+                ) : freshnessPending ? (
+                  <SlateFreshnessSkeleton />
                 ) : null}
                 {previewActive ? (
                   <p className="type-body text-cc-secondary mt-1" data-opening-night-date>

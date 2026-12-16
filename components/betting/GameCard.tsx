@@ -8,6 +8,7 @@ import { twoWayMarketDisplay } from '@/lib/betting/market-probability';
 import { TeamLogo } from '@/components/nba/TeamLogo';
 import { MarketProbability } from '@/components/betting/MarketProbability';
 import { PregameStoryBody, restNote } from '@/components/betting/PregameStory';
+import { RestNoteSkeleton } from '@/components/betting/skeletons';
 import { RESULT_UNAVAILABLE, type PresentedGame } from '@/lib/scoreboard/present';
 import type { StatLeader } from '@/lib/scoreboard/game-pulse';
 import type {
@@ -106,6 +107,8 @@ export interface Game {
   };
   /** The story is loading, so the card holds its space instead of drawing the plain layout first. */
   storyPending?: boolean;
+  /** Stored prices are still loading, so a missing line does not mean none are posted. */
+  oddsPending?: boolean;
 }
 
 interface GameCardProps {
@@ -524,6 +527,7 @@ export function GameCard({
     <div
       className={`bg-white border border-[#DCE9EA] rounded-2xl shadow-sm overflow-hidden${scoreboardPresentation ? ' h-full' : ''}${storyMode ? ' flex flex-col' : ''}`}
       data-game-id={game.id}
+      aria-busy={storyMode && !story ? true : undefined}
       data-presentation={presentation}
       data-betting={schedulePreview ? (showPreviewMarkets ? 'visible' : 'hidden') : inPlay ? 'hidden' : 'visible'}
       data-final={board ? (board.isFinal ? 'true' : 'false') : undefined}
@@ -601,8 +605,8 @@ export function GameCard({
               {board.statusLabel}
             </span>
           ) : storyMode ? (
-            <span className="type-secondary whitespace-nowrap" data-rest-note title={pregameLines?.schedule ?? undefined}>
-              {storyRest}
+            <span className="type-secondary block min-h-5 whitespace-nowrap" data-rest-note title={pregameLines?.schedule ?? undefined}>
+              {story ? storyRest : <RestNoteSkeleton />}
             </span>
           ) : scoreboardPresentation ? (
             <span className="type-secondary inline-flex items-center gap-0.5 whitespace-nowrap" data-season-label>

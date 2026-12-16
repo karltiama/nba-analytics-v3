@@ -102,9 +102,21 @@ describe('story card', () => {
 
   it('holds the space while loading, and keeps the plain card without a story', () => {
     expect(card({ storyPending: true })).toContain('data-story="loading"');
+    expect(card({ storyPending: true })).toContain('aria-busy="true"');
+    expect(card({ storyPending: true })).toContain('Loading game context');
+    expect(card({ storyPending: true })).toContain('data-story-skeleton');
+    expect(card({ pregameContext: payload(wireStory) })).not.toMatch(/aria-busy|animate-pulse/);
     const plain = card({ pregameContext: payload({ headline: 4 }) });
     expect(plain).not.toContain('data-story');
     expect(plain).toContain('data-card-context-body');
+  });
+
+  it('does not say lines are missing while prices are still loading', () => {
+    const loading = card({ storyPending: true, oddsPending: true, hasOdds: false });
+    expect(loading).toContain('data-market-skeleton');
+    expect(loading).not.toContain('Lines are not posted yet.');
+    expect(card({ pregameContext: payload(wireStory), hasOdds: false })).toContain('Lines are not posted yet.');
+    expect(card({ storyPending: true })).not.toContain('data-market-skeleton');
   });
 
   it('leaves live cards alone', () => {

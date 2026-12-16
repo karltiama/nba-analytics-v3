@@ -1,4 +1,10 @@
 import { TeamLogo } from '@/components/nba/TeamLogo';
+import {
+  LastFiveSkeleton,
+  MarketCellsSkeleton,
+  StoryDetailsSkeleton,
+  StoryTextSkeleton,
+} from '@/components/betting/skeletons';
 import type { Game } from '@/components/betting/GameCard';
 import type { twoWayMarketDisplay } from '@/lib/betting/market-probability';
 import type {
@@ -55,7 +61,17 @@ export function restNote(rest: CardRestTeams | null, awayAbbr: string, homeAbbr:
     : `Rest: ${awayAbbr} ${days(away.daysRest)}, ${homeAbbr} ${home.daysRest}`;
 }
 
-function Team({ team, form, right = false }: { team: Game['homeTeam']; form: CardForm | null; right?: boolean }) {
+function Team({
+  team,
+  form,
+  pending,
+  right = false,
+}: {
+  team: Game['homeTeam'];
+  form: CardForm | null;
+  pending: boolean;
+  right?: boolean;
+}) {
   const nickname = team.name.endsWith('Trail Blazers')
     ? 'Trail Blazers'
     : team.name.trim().split(/\s+/).pop() || team.abbreviation;
@@ -68,6 +84,10 @@ function Team({ team, form, right = false }: { team: Game['homeTeam']; form: Car
         {form ? (
           <div className="type-metadata whitespace-nowrap tabular-nums" data-last-five>
             {`Last ${form.wins + form.losses}: ${form.wins}-${form.losses}`}
+          </div>
+        ) : pending ? (
+          <div className={right ? 'flex justify-end' : ''}>
+            <LastFiveSkeleton />
           </div>
         ) : null}
       </div>
@@ -247,9 +267,10 @@ export function PregameStoryBody({
   const cell = 'min-w-0 px-2 py-2 sm:px-2.5';
   return (
     <>
+      {story ? null : <span className="sr-only">Loading game context</span>}
       <div className="grid grid-cols-2 items-center gap-2 px-4 pb-2.5 pt-3 sm:px-5">
-        <Team team={game.awayTeam} form={story?.form.away ?? null} />
-        <Team team={game.homeTeam} form={story?.form.home ?? null} right />
+        <Team team={game.awayTeam} form={story?.form.away ?? null} pending={!story} />
+        <Team team={game.homeTeam} form={story?.form.home ?? null} pending={!story} right />
       </div>
 
       <div className="mx-4 min-h-[112px] rounded-xl bg-[#E8F6F1] px-3 py-2.5 sm:mx-5" data-story={story?.kind ?? 'loading'}>
@@ -264,7 +285,7 @@ export function PregameStoryBody({
             </p>
           </>
         ) : (
-          <p className="type-secondary" role="status">Loading tonight’s context…</p>
+          <StoryTextSkeleton />
         )}
       </div>
 
@@ -290,6 +311,8 @@ export function PregameStoryBody({
               <PriceRow abbr={home} value={signed(game.homeOdds.moneyline)} pct={market?.homePct} favorite={favorite === 'home'} />
             </div>
           </>
+        ) : game.oddsPending ? (
+          <MarketCellsSkeleton />
         ) : (
           <p className="type-secondary col-span-3 px-3 py-2">Lines are not posted yet.</p>
         )}
@@ -311,7 +334,7 @@ export function PregameStoryBody({
       ) : null}
 
       {story ? (
-        <div className="mx-4 mt-3.5 sm:mx-5">
+        <div className="mx-4 mt-3.5 min-h-28 sm:mx-5">
           <h4 className={`${LABEL} mb-1`}>Out or in doubt, points a game</h4>
           {story.absences ? (
             <div className="grid grid-cols-2 gap-4">
@@ -322,7 +345,9 @@ export function PregameStoryBody({
             <p className="type-secondary" data-injuries-unavailable>No injury report yet.</p>
           )}
         </div>
-      ) : null}
+      ) : (
+        <StoryDetailsSkeleton />
+      )}
     </>
   );
 }
