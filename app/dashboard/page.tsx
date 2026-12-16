@@ -25,6 +25,7 @@ import { filterSlateGames } from '@/lib/betting/slate-filters';
 import { parseSlateDate } from '@/lib/pregame-matchup/href';
 import { useScoreboard } from '@/lib/scoreboard/use-scoreboard';
 import { useScoreboardContext } from '@/lib/scoreboard/use-scoreboard-context';
+import { slateFreshnessLabel } from '@/lib/scoreboard/card-context/client';
 import { useStoredOdds } from '@/lib/dashboard/use-stored-odds';
 import { useLiveUpdates } from '@/lib/dashboard/use-live-updates';
 import { isInsightsUnauthorized, useBettingInsights } from '@/lib/betting/use-insights';
@@ -356,10 +357,19 @@ export default function BettingDashboard(props: PageProps) {
   const previewList = previewActive && previewState === 'ready' ? previewGames ?? [] : slateGames;
   const listGames = previewList.map((game) => {
     const withOdds = applyStoredOdds(game, storedOdds[game.id]);
-    if (previewActive || !cardContext) return withOdds;
+    if (previewActive) return withOdds;
+    if (!cardContext) return contextQuery.isLoading ? { ...withOdds, storyPending: true } : withOdds;
     const ctx = cardContext[game.id];
     return ctx ? { ...withOdds, pregameContext: ctx } : withOdds;
   });
+
+  const slateFreshness =
+    !previewActive && cardContext && slateGames.some((game) => cardContext[game.id]?.story)
+      ? slateFreshnessLabel({
+          linesAt: Object.values(storedOdds).map((odds) => odds?.storedAt),
+          injuriesAt: Object.values(cardContext).map((context) => context.asOf),
+        })
+      : null;
 
   const filteredGames = filterSlateGames({
     games: listGames,
@@ -446,9 +456,14 @@ export default function BettingDashboard(props: PageProps) {
           <TrendingPlayerStrip />
 
           <section>
-            <div className="flex items-center justify-between mb-4">
+            <div className="flex items-center justify-between gap-3 mb-4">
               <div>
                 <h2 className="type-section-heading text-[#063f46]">{gamesSectionTitle}</h2>
+                {slateFreshness ? (
+                  <p className="type-secondary" data-slate-freshness>
+                    {slateFreshness}
+                  </p>
+                ) : null}
                 {previewActive ? (
                   <p className="type-body text-cc-secondary mt-1" data-opening-night-date>
                     {OPENING_NIGHT_DATE_LABEL}

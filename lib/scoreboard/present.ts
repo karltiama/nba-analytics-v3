@@ -203,11 +203,14 @@ export function lifecycleLabel(lifecycle: GameLifecycleState | null): string {
 
 /** Shown when tip has passed and the stored lifecycle is still scheduled. */
 export const RESULT_UNAVAILABLE = 'Result unavailable';
+/** Games start a few minutes after the listed tip, and the feed flips to live after that. */
+export const TIPPING_OFF = 'Tipping off';
+export const TIPPING_OFF_WINDOW_MS = 30 * 60 * 1000;
 
 /**
  * Card status. Same as lifecycleLabel, except an unknown lifecycle whose provider status says
- * delayed or suspended shows that word. A scheduled game whose tip instant has passed says the
- * result is unavailable. It never promotes a game to Live or Final from the clock.
+ * delayed or suspended shows that word. A scheduled game whose tip instant has passed says
+ * it is tipping off, then after TIPPING_OFF_WINDOW_MS that the result is unavailable. It never promotes a game to Live or Final from the clock.
  */
 export function cardStatusLabel(
   lifecycle: GameLifecycleState | null,
@@ -221,7 +224,9 @@ export function cardStatusLabel(
   }
   if (lifecycle === 'scheduled' && clock?.nowMs != null && clock.scheduledTip) {
     const tip = Date.parse(clock.scheduledTip);
-    if (Number.isFinite(tip) && clock.nowMs >= tip) return RESULT_UNAVAILABLE;
+    if (Number.isFinite(tip) && clock.nowMs >= tip) {
+      return clock.nowMs - tip < TIPPING_OFF_WINDOW_MS ? TIPPING_OFF : RESULT_UNAVAILABLE;
+    }
   }
   return lifecycleLabel(lifecycle);
 }

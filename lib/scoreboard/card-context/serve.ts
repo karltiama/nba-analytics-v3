@@ -6,7 +6,8 @@
 
 import type { StoredScoreboardGame } from '@/lib/scoreboard/contract';
 import { isScoreboardCardContextEnabled } from '@/lib/scoreboard/flags';
-import { CARD_CONTEXT_SCHEMA_VERSION, loadCardContext, type Sql } from './load';
+import { CARD_CONTEXT_SCHEMA_VERSION, loadCardContextFacts, type CardContextEntry, type Sql } from './load';
+import { loadCardStories, type CardStoryEntry, type LoadPropLines } from './story-load';
 
 export const CARD_CONTEXT_CACHE_CONTROL = 'private, max-age=60';
 
@@ -31,6 +32,8 @@ export async function serveCardContext(input: {
   now: Date;
   loadGames: (date: string) => Promise<StoredScoreboardGame[]>;
   query: Sql;
+  /** Stored prop lines for one game. Without it the story shows no lines. */
+  loadPropLines?: LoadPropLines;
 }): Promise<CardContextHttpResult> {
   const noStore = { 'Cache-Control': 'no-store' };
   if (!isScoreboardCardContextEnabled(input.env)) {
@@ -45,7 +48,18 @@ export async function serveCardContext(input: {
   const headers = { 'Cache-Control': CARD_CONTEXT_CACHE_CONTROL };
   try {
     const games = await input.loadGames(date);
-    const byId = await loadCardContext({ games, query: input.query, now: input.now, env: input.env });
+    const facts = await loadCardContextFacts({ games, query: input.query, now: input.now, env: input.env });
+    let stories: Record<string, CardStoryEntry> = {};
+    try {
+      stories = await loadCardStories({ ...facts, games, query: input.query, now: input.now, env: input.env, loadPropLines: input.loadPropLines });
+    } catch (error) {
+      // The story is optional. The card keeps its schedule and injury lines without it.
+      console.error('card story:', error);
+    }
+    const byId: Record<string, CardContextEntry & { story?: CardStoryEntry }> = {};
+    for (const [id, entry] of Object.entries(facts.entries)) {
+      byId[id] = stories[id] ? { ...entry, story: stories[id] } : entry;
+    }
     return {
       status: 200,
       headers,

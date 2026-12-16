@@ -168,17 +168,32 @@ function average(bucket: LogTotals | undefined): { games: number; avg: number | 
   return { games: bucket.games, avg: bucket.minutes / bucket.games };
 }
 
-export async function loadCardContext(input: {
+type CardContextInput = {
   games: StoredScoreboardGame[];
   query: Sql;
   now: Date;
   env: Env;
-}): Promise<Record<string, CardContextEntry>> {
+};
+
+/** What the card's story reads on top of the entries. */
+export type CardContextFacts = {
+  entries: Record<string, CardContextEntry>;
+  /** Scoreboard game id → analytics game id, for uniquely matched games only. */
+  analyticsIds: Map<string, string>;
+  /** Null when the injury or minutes read failed. */
+  players: PlayerInjuryInput[] | null;
+};
+
+export async function loadCardContext(input: CardContextInput): Promise<Record<string, CardContextEntry>> {
+  return (await loadCardContextFacts(input)).entries;
+}
+
+export async function loadCardContextFacts(input: CardContextInput): Promise<CardContextFacts> {
   const dated = input.games.filter((game) => game.gameId && game.etDate);
   const date = dated[0]?.etDate ?? '';
   const games = dated.filter((game) => game.etDate === date);
   const out: Record<string, CardContextEntry> = {};
-  if (games.length === 0) return out;
+  if (games.length === 0) return { entries: out, analyticsIds: new Map(), players: null };
   const teamIds = [...new Set(games.flatMap((game) => [game.homeTeamId, game.visitorTeamId].filter(Boolean)))];
   const seasons = [...new Set(games.map((game) => String(game.season)))];
 
@@ -344,5 +359,10 @@ export async function loadCardContext(input: {
 
     out[game.gameId] = { schedule, injuries };
   }
-  return out;
+  const analyticsIds = new Map(
+    (matchRows ?? [])
+      .filter((row) => matches.get(text(row.scoreboard_game_id)) === 1 && text(row.analytics_game_id))
+      .map((row) => [text(row.scoreboard_game_id), text(row.analytics_game_id)])
+  );
+  return { entries: out, analyticsIds, players };
 }
