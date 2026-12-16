@@ -111,7 +111,6 @@ FROM analytics.player_game_logs l
 JOIN analytics.games g ON g.game_id = l.game_id
 LEFT JOIN analytics.players p ON p.player_id = l.player_id
 WHERE l.team_id = ANY($1::text[])
-  AND ($4::text[] IS NULL OR l.player_id = ANY($4::text[]))
   AND g.season = $2
   AND g.status = 'Final'
   AND g.season_phase IN ('REGULAR', 'IST')
@@ -240,6 +239,8 @@ export async function loadCardStories(input: {
   /** Scoreboard game id → analytics game id, for uniquely matched games only. */
   analyticsIds: ReadonlyMap<string, string>;
   players: PlayerInjuryInput[] | null;
+  /** CURRENT_LOGS_SQL rows for the listed players. */
+  currentLogs: Record<string, unknown>[];
   query: Sql;
   now: Date;
   env: Record<string, string | undefined>;
@@ -271,10 +272,8 @@ export async function loadCardStories(input: {
     keyIds.length > 0 ? await rows(input.query, STATUS_HISTORY_SQL, [keyIds]) : [],
     (row) => text(row.player_id)
   );
-  const injuredTeams = teamIds.filter((teamId) => (keyByTeam.get(teamId) ?? []).length > 0);
-  // Injured players' own games first. Whole-team logs only where one of them could fill a teammate table.
   const ownLogs = group(
-    keyIds.length > 0 ? await rows(input.query, TEAM_LOGS_SQL, [injuredTeams, season, date, keyIds]) : [],
+    input.currentLogs.filter((row) => text(row.season) === season && (row.before_date === true || row.before_date === 't')),
     (row) => text(row.team_id)
   );
 
@@ -293,77 +292,80 @@ export async function loadCardStories(input: {
       points: num(row.points) ?? 0,
     }));
 
-  const tableTeams = injuredTeams.filter((teamId) => {
-    const own = logsOf(ownLogs, teamId).filter((log) => log.minutes > 0);
-    return (keyByTeam.get(teamId) ?? []).some((player) => {
-      const games = own.filter((log) => log.playerId === player.playerId);
-      const minutes = games.reduce((sum, log) => sum + log.minutes, 0);
-      return player.status === 'out' && games.length >= AFFECTED_MIN_GAMES && minutes / games.length >= AFFECTED_MIN_STAR_MINUTES;
+  const drafts = games.map((game) => {
+    const entry = input.entries[game.gameId];
+    const reportReady = entry.injuries.status !== 'unavailable';
+    const side = (teamId: string, abbr: string | null, name: string | null, which: 'away' | 'home') => {
+      const ownTeamLogs = logsOf(ownLogs, teamId);
+      const absences: StoryAbsence[] = sortAbsences((reportReady ? keyByTeam.get(teamId) ?? [] : []).map((player) => {
+        const own = ownTeamLogs.filter((log) => log.playerId === player.playerId && log.minutes > 0);
+        const runs = statusRuns(history.get(player.playerId) ?? []);
+        const status = LABEL[player.status];
+        const current = runs.length > 0 && runs[runs.length - 1].status === status ? runs[runs.length - 1] : null;
+        const before = current && runs.length > 1 ? runs[runs.length - 2] : null;
+        return {
+          playerId: player.playerId,
+          name: player.lastName,
+          status,
+          ppg: own.length > 0 ? own.reduce((sum, log) => sum + log.points, 0) / own.length : null,
+          mpg: own.length > 0 ? own.reduce((sum, log) => sum + log.minutes, 0) / own.length : null,
+          games: own.length,
+          since: current?.since ?? null,
+          previous: before?.status ?? null,
+          previousSince: before?.since ?? null,
+        };
+      }));
+      const label = text(abbr) || (which === 'away' ? 'Away' : 'Home');
+      const rest = entry.schedule.teams?.[which];
+      const storySide: StorySide = {
+        abbr: label,
+        nickname: nicknameOf(name, label),
+        absences,
+        form: formOf(teamId),
+        ranks: ranks.get(teamId) ?? null,
+        backToBack: rest?.kind === 'rest' && rest.back_to_back,
+      };
+      return { teamId, storySide };
+    };
+    const away = side(game.visitorTeamId, game.visitorAbbr, game.visitorName, 'away');
+    const home = side(game.homeTeamId, game.homeAbbr, game.homeName, 'home');
+    const analyticsId = input.analyticsIds.get(game.gameId) as string;
+    const line: LinePoint[] = lineRows.flatMap((row) => {
+      const at = iso(row.snapshot_at);
+      return text(row.game_id) === analyticsId && at ? [{ at, homeSpread: num(row.home_spread), total: num(row.total) }] : [];
     });
+
+    const { playerId: aboutId, ...story } = buildStory({ away: away.storySide, home: home.storySide, line, now: input.now });
+    // The teammate table backs up an absence headline. Any other story keeps the league ranks.
+    const about = [away, home].find(({ storySide }) => storySide.absences.some((p) => p.playerId === aboutId));
+    const absent = about?.storySide.absences.find((p) => p.playerId === aboutId);
+    const table =
+      about && absent && absent.status === 'Out' && absent.games >= AFFECTED_MIN_GAMES && (absent.mpg ?? 0) >= AFFECTED_MIN_STAR_MINUTES
+        ? { teamId: about.teamId, absent, absences: about.storySide.absences }
+        : null;
+    return { game, analyticsId, away, home, line, story, table };
   });
+
+  // Whole-team logs only for the teams whose table could show.
+  const tableTeams = drafts.flatMap(({ table }) => (table ? [table.teamId] : []));
   const teamLogRows = group(
-    tableTeams.length > 0 ? await rows(input.query, TEAM_LOGS_SQL, [tableTeams, season, date, null]) : [],
+    tableTeams.length > 0 ? await rows(input.query, TEAM_LOGS_SQL, [tableTeams, season, date]) : [],
     (row) => text(row.team_id)
   );
 
   const out: Record<string, CardStoryEntry> = {};
   await Promise.all(
-    games.map(async (game) => {
-      const entry = input.entries[game.gameId];
-      const reportReady = entry.injuries.status !== 'unavailable';
-      const side = (teamId: string, abbr: string | null, name: string | null, which: 'away' | 'home') => {
-        const ownTeamLogs = logsOf(ownLogs, teamId);
-        const absences: StoryAbsence[] = sortAbsences((reportReady ? keyByTeam.get(teamId) ?? [] : []).map((player) => {
-          const own = ownTeamLogs.filter((log) => log.playerId === player.playerId && log.minutes > 0);
-          const runs = statusRuns(history.get(player.playerId) ?? []);
-          const status = LABEL[player.status];
-          const current = runs.length > 0 && runs[runs.length - 1].status === status ? runs[runs.length - 1] : null;
-          const before = current && runs.length > 1 ? runs[runs.length - 2] : null;
-          return {
-            playerId: player.playerId,
-            name: player.lastName,
-            status,
-            ppg: own.length > 0 ? own.reduce((sum, log) => sum + log.points, 0) / own.length : null,
-            mpg: own.length > 0 ? own.reduce((sum, log) => sum + log.minutes, 0) / own.length : null,
-            games: own.length,
-            since: current?.since ?? null,
-            previous: before?.status ?? null,
-            previousSince: before?.since ?? null,
-          };
-        }));
-        const label = text(abbr) || (which === 'away' ? 'Away' : 'Home');
-        const rest = entry.schedule.teams?.[which];
-        const storySide: StorySide = {
-          abbr: label,
-          nickname: nicknameOf(name, label),
-          absences,
-          form: formOf(teamId),
-          ranks: ranks.get(teamId) ?? null,
-          backToBack: rest?.kind === 'rest' && rest.back_to_back,
-        };
-        return { storySide, teamLogs: logsOf(teamLogRows, teamId) };
-      };
-      const away = side(game.visitorTeamId, game.visitorAbbr, game.visitorName, 'away');
-      const home = side(game.homeTeamId, game.homeAbbr, game.homeName, 'home');
-      const analyticsId = input.analyticsIds.get(game.gameId) as string;
-      const line: LinePoint[] = lineRows.flatMap((row) => {
-        const at = iso(row.snapshot_at);
-        return text(row.game_id) === analyticsId && at ? [{ at, homeSpread: num(row.home_spread), total: num(row.total) }] : [];
-      });
-
-      const { playerId: aboutId, ...story } = buildStory({ away: away.storySide, home: home.storySide, line, now: input.now });
-      // The teammate table backs up an absence headline. Any other story keeps the league ranks.
-      const about = [away, home].find(({ storySide }) => storySide.absences.some((p) => p.playerId === aboutId));
-      const absent = about?.storySide.absences.find((p) => p.playerId === aboutId);
-      const affected =
-        about && absent
-          ? affectedTeammates({
-              absent,
-              gameIds: [...new Set(about.teamLogs.map((log) => log.gameId))],
-              logs: about.teamLogs,
-              unavailable: new Set(about.storySide.absences.filter((p) => p.status !== 'Q').map((p) => p.playerId)),
-            })
-          : null;
+    drafts.map(async ({ game, analyticsId, away, home, line, story, table }) => {
+      const reportReady = input.entries[game.gameId].injuries.status !== 'unavailable';
+      const teamLogs = table ? logsOf(teamLogRows, table.teamId) : [];
+      const affected = table
+        ? affectedTeammates({
+            absent: table.absent,
+            gameIds: [...new Set(teamLogs.map((log) => log.gameId))],
+            logs: teamLogs,
+            unavailable: new Set(table.absences.filter((p) => p.status !== 'Q').map((p) => p.playerId)),
+          })
+        : null;
       const spreads = line.flatMap((point) => (point.homeSpread == null ? [] : [{ at: point.at, home_spread: point.homeSpread }]));
       out[game.gameId] = {
         ...story,

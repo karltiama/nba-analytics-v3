@@ -14,12 +14,14 @@ import {
 export function useScoreboardContext(
   dateEt: string,
   games: Array<{ lifecycle?: string | null }> | null | undefined,
-  enabled: boolean
+  enabled: boolean,
+  /** The slate is still loading for a date that can have games to come, so ask alongside it. */
+  slatePending = false
 ) {
   const shouldPoll = cardContextPollDelayMs(games) != null;
   return useQuery({
     queryKey: queryKeys.scoreboardContext.byDate(dateEt),
-    enabled: enabled && shouldPoll,
+    enabled: enabled && (shouldPoll || slatePending),
     queryFn: async ({ signal }) => {
       const res = await fetch(cardContextApiUrl(dateEt), {
         signal,

@@ -333,7 +333,8 @@ export default function BettingDashboard(props: PageProps) {
   const contextQuery = useScoreboardContext(
     selectedDate,
     scoreboardAvailability === 'ready' ? scoreboard?.games : null,
-    !previewActive
+    !previewActive,
+    scoreboardAvailability === 'loading' && selectedDate >= todayEt
   );
   const cardContext = contextQuery.data ?? null;
 
