@@ -153,13 +153,14 @@ describe('props-explorer market entitlement contract', () => {
     expect(body.entitlement.isPro).toBe(false);
   });
 
-  it('unauthenticated market requests are 401', async () => {
+  it('guests get the Free payload and it is never shared-cached', async () => {
     requireBettingAuth.mockResolvedValue({
       ok: false,
       response: NextResponse.json({ error: 'Unauthorized' }, { status: 401 }),
     });
     const res = await GET(new NextRequest('http://localhost/api/betting/props-explorer/market'));
-    expect(res.status).toBe(401);
-    expect(getUserEntitlements).not.toHaveBeenCalled();
+    expect(res.status).toBe(200);
+    expect(res.headers.get('Cache-Control')).toBe('private, no-store');
+    expect(getUserEntitlements).toHaveBeenCalledWith('');
   });
 });

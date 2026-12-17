@@ -8,6 +8,16 @@ export function isBettingHtmlPath(pathname: string): boolean {
   );
 }
 
+/**
+ * Betting pages guests may open. Props Explorer browsing is Free-tier and
+ * public so visitors see the product before signing up; saving, paper bets and
+ * books still need an account (their APIs return 401 and the page sends guests
+ * to signup).
+ */
+export function isPublicBettingHtmlPath(pathname: string): boolean {
+  return pathname === '/betting/props-explorer';
+}
+
 export function isDashboardHtmlPath(pathname: string): boolean {
   return pathname === '/dashboard' || pathname.startsWith('/dashboard/');
 }
@@ -31,7 +41,7 @@ export function isWelcomeHtmlPath(pathname: string): boolean {
 export function isSessionProtectedHtmlPath(pathname: string): boolean {
   return (
     isWelcomeHtmlPath(pathname) ||
-    isBettingHtmlPath(pathname) ||
+    (isBettingHtmlPath(pathname) && !isPublicBettingHtmlPath(pathname)) ||
     isDashboardHtmlPath(pathname) ||
     isOpsHtmlPath(pathname) ||
     isBillingHtmlPath(pathname) ||

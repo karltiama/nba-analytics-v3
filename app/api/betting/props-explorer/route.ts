@@ -11,6 +11,9 @@ import { websiteCurrentBoardStore } from '@/lib/props/s3-current-board/website-s
 
 export const runtime = 'nodejs';
 
+/** Guest responses: same body for everyone with the same query, so the edge can share it. */
+const PROPS_EXPLORER_GUEST_CACHE_CONTROL = 'public, s-maxage=30, stale-while-revalidate=60';
+
 function noStore(body: unknown, status = 200): NextResponse {
   return NextResponse.json(body, {
     status,
@@ -24,15 +27,13 @@ function noStore(body: unknown, status = 200): NextResponse {
  * Paginated props for a date or game_id.
  * Live/current dates read the current board.
  * Historical s3_historical dates read the configured restoration store.
- * Auth required — EV/model compute is expensive on the live path.
- * The response is not a public cache. Freshness stays on the observation clock.
+ * Public for browsing (Free tier). The body holds no user data. Signed-in
+ * responses stay no-store; guest responses get a short edge cache so anonymous
+ * traffic cannot drive the live-path compute once per request.
  */
 export async function GET(request: NextRequest) {
   const gate = await requireBettingAuth(request);
-  if (!gate.ok) {
-    gate.response.headers.set('Cache-Control', 'no-store');
-    return gate.response;
-  }
+  const guest = !gate.ok;
   try {
     const sp = request.nextUrl.searchParams;
     let limit = parseInt(sp.get('limit') || '100', 10);
@@ -69,7 +70,12 @@ export async function GET(request: NextRequest) {
       restorationStore,
     });
 
-    return noStore({
+    const respond = (body: unknown) => {
+      const res = noStore(body);
+      if (guest) res.headers.set('Cache-Control', PROPS_EXPLORER_GUEST_CACHE_CONTROL);
+      return res;
+    };
+    return respond({
       rows: result.rows,
       limit,
       offset,
