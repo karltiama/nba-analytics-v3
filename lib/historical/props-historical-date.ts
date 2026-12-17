@@ -68,7 +68,7 @@ export async function serveHistoricalDate(input: HistoricalDateInput) {
     evFetchCap: null,
     sort: input.sort ?? 'snapshot_at',
     selectedGame: null,
-    priceScope: 'market' as const,
+    priceScope: (input.sportsbook ?? '').split(',').map((book) => book.trim()).filter(Boolean).length === 1 ? 'market' as const : 'selected_books' as const,
   };
   const games = (await input.loadGames(input.dateEt)).slice(0, PROPS_ARCHIVE_MAX_GAMES_PER_QUERY);
   const unavailableGames: HistoricalUnavailableGame[] = [];

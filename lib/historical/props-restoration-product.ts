@@ -318,32 +318,37 @@ function movementHistory(artifact: SourceRestorationArtifact, view: ClosingView)
     }));
 }
 
-function bestPrices(rows: ClosingView[], books: string[]): Map<ClosingView, PropsExplorerBestPrice> {
+/**
+ * Best price for each page row against every row in pool quoting the same player, prop,
+ * side and line. With one book (or none) selected the pool is every book, so a single
+ * book is still compared with the market; with 2+ books it is just those books.
+ */
+function bestPrices(pool: ClosingView[], page: ClosingView[], books: string[]): Map<ClosingView, PropsExplorerBestPrice> {
+  const keyOf = (row: ClosingView) => [row.playerId, row.propType, row.side, row.lineValue, row.marketType].join('|');
+  const wanted = new Set(page.map(keyOf));
   const groups = new Map<string, ClosingView[]>();
-  for (const row of rows) {
-    if (!matchesBook(row.sportsbook, books)) continue;
-    const key = [row.playerId, row.propType, row.side, row.lineValue, row.marketType].join('|');
+  for (const row of pool) {
+    const key = keyOf(row);
+    if (!wanted.has(key)) continue;
     const list = groups.get(key) ?? [];
     list.push(row);
     groups.set(key, list);
   }
   const out = new Map<ClosingView, PropsExplorerBestPrice>();
-  for (const group of groups.values()) {
-    const priced = group.filter((row) => row.oddsDecimal != null);
-    const avg = priced.length === 0 ? null : priced.reduce((sum, row) => sum + (row.oddsDecimal ?? 0), 0) / priced.length;
+  for (const row of page) {
+    const priced = (groups.get(keyOf(row)) ?? []).filter((item) => item.oddsDecimal != null);
+    const avg = priced.length === 0 ? null : priced.reduce((sum, item) => sum + (item.oddsDecimal ?? 0), 0) / priced.length;
     const best = [...priced].sort((left, right) => (right.oddsDecimal ?? 0) - (left.oddsDecimal ?? 0) || String(left.sportsbook).localeCompare(String(right.sportsbook)))[0];
-    for (const row of group) {
-      if (row.oddsDecimal == null || best?.oddsDecimal == null || avg == null) continue;
-      out.set(row, {
-        oddsAmerican: best.oddsAmerican,
-        oddsDecimal: best.oddsDecimal,
-        sportsbook: best.sportsbook,
-        bookCount: new Set(priced.map((item) => (item.sportsbook ?? '').toLowerCase())).size,
-        isBest: row.oddsDecimal === best.oddsDecimal,
-        vsAverage: priced.length >= 2 && avg > 0 ? row.oddsDecimal / avg - 1 : null,
-        marketWide: books.length <= 1,
-      });
-    }
+    if (row.oddsDecimal == null || best?.oddsDecimal == null || avg == null) continue;
+    out.set(row, {
+      oddsAmerican: best.oddsAmerican,
+      oddsDecimal: best.oddsDecimal,
+      sportsbook: best.sportsbook,
+      bookCount: new Set(priced.map((item) => (item.sportsbook ?? '').toLowerCase())).size,
+      isBest: row.oddsDecimal === best.oddsDecimal,
+      vsAverage: priced.length >= 2 && avg > 0 ? row.oddsDecimal / avg - 1 : null,
+      marketWide: books.length <= 1,
+    });
   }
   return out;
 }
@@ -436,14 +441,15 @@ export async function serveHistoricalRestoration(input: {
       }
     }
   }
-  let views = allViews.filter((row) => {
+  const marketRows = allViews.filter((row) => {
     if (marketType !== 'all' && (row.marketType ?? '').toLowerCase() !== marketType) return false;
     if (side !== 'all' && (row.side ?? '').toLowerCase() !== side) return false;
     if (propType && (row.propType ?? '').toLowerCase() !== propType) return false;
     if (playerName && !(row.playerName ?? '').toLowerCase().includes(playerName)) return false;
-    if (!matchesBook(row.sportsbook, books)) return false;
     return true;
   });
+  let views = marketRows.filter((row) => matchesBook(row.sportsbook, books));
+  const pricePool = books.length <= 1 ? marketRows : views;
   views.sort((left, right) => input.dirAsc
     ? left.decisionAt.localeCompare(right.decisionAt)
     : right.decisionAt.localeCompare(left.decisionAt));
@@ -451,7 +457,7 @@ export async function serveHistoricalRestoration(input: {
   const offset = Math.max(input.offset ?? 0, 0);
   const limit = Math.max(input.limit ?? 100, 0);
   views = views.slice(offset, offset + limit);
-  const prices = bestPrices(views, books);
+  const prices = bestPrices(pricePool, views, books);
   const rows: PropsExplorerRow[] = views.map((view) => {
     const opposite = loaded.artifact.closing.rows.find((row) => {
       return cell(row, CLOSING_COLUMNS, 'player_id') === view.playerId
