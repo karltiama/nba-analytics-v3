@@ -771,7 +771,7 @@ export async function getPlayerPropsForExplorer(
       });
     } else {
       const population = await selectHistoricalPopulation(input.restorationStore, gameId);
-      if (population === 'restoration') return serveHistoricalRestoration(input);
+      if (population === 'restoration') return serveHistoricalRestoration({ ...input, playerNames: historicalPlayerNames });
       if (population === 'finalized') return serveFinalizedHistorical({ ...input, store: input.restorationStore, playerNames: historicalPlayerNames });
       if (!(population === 'missing' && currentRequest)) {
         const reason =
