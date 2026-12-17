@@ -196,6 +196,11 @@ export default function PropsExplorerPage(props: PageProps) {
 
   const searchParams = useSearchParams();
   const router = useRouter();
+  /** Guests can browse; account-only actions (save, paper) send them to sign in or sign up and back. */
+  const sendGuestToAccount = useCallback(() => {
+    const here = `${window.location.pathname}${window.location.search}`;
+    router.push(`/login?notice=account_needed&next=${encodeURIComponent(here)}`);
+  }, [router]);
 
   const date = useMemo(() => {
     const d = searchParams.get('date');
@@ -572,6 +577,10 @@ export default function PropsExplorerPage(props: PageProps) {
             evSelectedTrack: r.evSelectedTrack,
           }),
         });
+        if (res.status === 401) {
+          sendGuestToAccount();
+          return;
+        }
         const data = await res.json().catch(() => ({}));
         if (!res.ok) throw new Error(data.message || data.error || 'Failed to add paper bet');
         router.push('/betting/paper?tab=open');
@@ -581,7 +590,7 @@ export default function PropsExplorerPage(props: PageProps) {
         setAddingPaperKey(null);
       }
     },
-    [router]
+    [router, sendGuestToAccount]
   );
 
   const toggleSavedProp = useCallback(
@@ -626,6 +635,10 @@ export default function PropsExplorerPage(props: PageProps) {
             dateEt: date,
           }),
         });
+        if (res.status === 401) {
+          sendGuestToAccount();
+          return;
+        }
         const data = await res.json().catch(() => ({}));
         if (!res.ok) throw new Error(data.message || data.error || 'Failed to save prop');
         const savedId = data?.savedProp?.id;
@@ -639,7 +652,7 @@ export default function PropsExplorerPage(props: PageProps) {
         setSavingPropKey(null);
       }
     },
-    [buildSavedPropKey, savedPropIdByKey, date]
+    [buildSavedPropKey, savedPropIdByKey, date, sendGuestToAccount]
   );
 
   const addToParlay = useCallback((r: ExplorerRow) => {

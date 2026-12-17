@@ -62,15 +62,16 @@ describe('GET /api/betting/props-explorer', () => {
     expect(getPlayerPropsForExplorer).toHaveBeenCalledOnce();
   });
 
-  it('does not store an authentication failure or a server error', async () => {
+  it('serves guests with a short shared edge cache', async () => {
     const denied = NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     requireBettingAuth.mockResolvedValue({ ok: false, response: denied });
-    const unauthorized = await GET(new NextRequest('http://localhost/api/betting/props-explorer'));
-    expect(unauthorized.status).toBe(401);
-    expect(unauthorized.headers.get('Cache-Control')).toBe('no-store');
-    expect(getPlayerPropsForExplorer).not.toHaveBeenCalled();
+    const guest = await GET(new NextRequest('http://localhost/api/betting/props-explorer'));
+    expect(guest.status).toBe(200);
+    expect(guest.headers.get('Cache-Control')).toBe('public, s-maxage=30, stale-while-revalidate=60');
+    expect(getPlayerPropsForExplorer).toHaveBeenCalledOnce();
+  });
 
-    requireBettingAuth.mockResolvedValue(authed());
+  it('does not store a server error', async () => {
     getPlayerPropsForExplorer.mockRejectedValue(new Error('reader failed'));
     const failed = await GET(new NextRequest('http://localhost/api/betting/props-explorer'));
     expect(failed.status).toBe(500);

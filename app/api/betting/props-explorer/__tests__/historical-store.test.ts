@@ -216,14 +216,14 @@ describe('GET /api/betting/props-explorer historical store wiring', () => {
     delete process.env.HISTORICAL_PROPS_SOURCE;
   });
 
-  it('returns 401 before reading a store', async () => {
+  it('serves guests from the same stores without reconciled SQL', async () => {
     requireBettingAuth.mockResolvedValue({
       ok: false,
       response: NextResponse.json({ error: 'Unauthorized' }, { status: 401 }),
     });
     const response = await request('940001');
-    expect(response.status).toBe(401);
-    expect(getPlayerPropsForExplorer).not.toHaveBeenCalled();
+    expect(response.status).toBe(200);
+    expect(getPlayerPropsForExplorer).toHaveBeenCalledOnce();
     expectNoReconciledSql();
   });
 
