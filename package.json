@@ -146,6 +146,7 @@
     "@types/pg": "^8.15.6",
     "@types/react": "^19",
     "@types/react-dom": "^19",
+    "baseline-browser-mapping": "^2.11.42",
     "eslint": "^9",
     "eslint-config-next": "16.0.1",
     "happy-dom": "^21.0.4",

@@ -17,6 +17,14 @@ status-sync is deployed from 21c5d1b, not master; master has unreviewed status-s
 - Missing `DATA_MODE` is not live. Destructive prune also needs cron auth and `PRUNE_ENABLED=1`, with `DATA_MODE=live_api`, `OFFSEASON_MODE=0`, and `CRON_DRY_RUN=0`. Full checks: [docs/production-security.md](docs/production-security.md).
 - Provider key name is `BALLDONTLIE_API_KEY`. `BALDONTLIE_API_KEY` is a typo alias fallback only.
 
+## Worktrees
+
+- The primary checkout (`nba-analytics-v3`) is the default feature-development directory.
+- New features use branches in the primary checkout, not additional directories.
+- Reuse an existing worktree only for genuinely concurrent infrastructure or isolation work.
+- Creating another worktree requires explicit operator approval.
+- Remove a completed worktree only after confirming its commits and necessary local artifacts are preserved (pushed/PR-merged or otherwise accounted for). Do not use `--force` unless the operator authorizes it for regenerable untracked debris.
+
 ## Dev server
 
 Before `npm run dev`, `next dev`, `next start`, or any other local web server, identify the port 3000 listener and its parent chain. Procedure: [docs/dev-server.md](docs/dev-server.md).
