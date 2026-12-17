@@ -14,7 +14,7 @@ import { getPlayerPropsForExplorer } from '@/lib/betting/props-explorer-serving'
 import { loadS3CurrentLegQuotes } from '@/lib/parlay/s3-current-quotes';
 import { loadCurrentQuickBuilds } from '@/lib/quick-builds/current-board';
 import { readCurrentBoard } from '@/lib/props/s3-current-board/read';
-import { loadLivePropQuotes } from '@/lib/betting/live-props-quotes';
+import { loadLivePropQuotes, LivePropQuotesUnavailableError } from '@/lib/betting/live-props-quotes';
 import { resetVerifiedSnapshotCacheForTests } from '@/lib/props/s3-current-board/snapshot-cache';
 import { currentPropsSource } from '@/lib/props/s3-current-board/source';
 import { publishCurrentSnapshot, type PublishRequest } from '@/lambda/player-props-snapshot/src/f39b/publish';
@@ -101,6 +101,25 @@ describe('F39C current board adapter', () => {
       ['11', 'Eleven', 'rebounds', 'over', 8.5, -110],
       ['11', 'Eleven', 'rebounds', 'under', 8.5, -110],
     ]);
+
+    // No board for the game: an honest empty panel.
+    expect(await loadLivePropQuotes({ gameId: '599', now: midGame, env: { CURRENT_PROPS_SOURCE: 's3' }, store })).toEqual([]);
+    // A store that cannot be read must surface as unavailable, not as "no lines".
+    const broken = { get: async () => { throw new Error('AccessDenied'); } };
+    await expect(loadLivePropQuotes({ gameId: '502', now: midGame, env: { CURRENT_PROPS_SOURCE: 's3' }, store: broken }))
+      .rejects.toBeInstanceOf(LivePropQuotesUnavailableError);
+  });
+
+  it('opens the website S3 store when the live-props route passes none', async () => {
+    const opened: string[] = [];
+    vi.resetModules();
+    vi.doMock('@/lib/props/s3-current-board/website-store', () => ({
+      websiteCurrentBoardStore: () => ({ get: async (key: string) => { opened.push(key); return null; } }),
+    }));
+    const { loadLivePropQuotes: load } = await import('@/lib/betting/live-props-quotes');
+    expect(await load({ gameId: '503', now: NOW, env: { CURRENT_PROPS_SOURCE: 's3' } })).toEqual([]);
+    expect(opened.length).toBe(1);
+    vi.doUnmock('@/lib/props/s3-current-board/website-store');
   });
 
   it('reads a complete current snapshot and rejects a bad manifest, a stale pointer, and an expired pointer', async () => {

@@ -10,28 +10,42 @@ import { query } from '@/lib/db';
 import { LIVE_PROP_TYPES, type PropQuoteRow } from '@/lib/betting/live-props';
 import { currentPropsSource } from '@/lib/props/s3-current-board/source';
 import { defaultCurrentBoardStore, readCurrentBoard, type CurrentBoardStore } from '@/lib/props/s3-current-board/read';
+import { websiteCurrentBoardStore } from '@/lib/props/s3-current-board/website-store';
 
 const LIVE_PROP_TYPE_SET = new Set(LIVE_PROP_TYPES);
 
+export class LivePropQuotesUnavailableError extends Error {}
+
+/**
+ * Returns [] when the game simply has no board. Throws LivePropQuotesUnavailableError
+ * when the board exists but could not be read, so the card says "temporarily
+ * unavailable" instead of "no pregame lines".
+ */
 export async function loadLivePropQuotes(args: {
   gameId: string;
   now: Date;
   env?: { CURRENT_PROPS_SOURCE?: string; [name: string]: string | undefined };
+  /** Tests only. Production uses the website's read-only S3 store. */
   store?: CurrentBoardStore;
 }): Promise<PropQuoteRow[]> {
-  if (currentPropsSource(args.env) === 's3') return loadFromCurrentBoard(args);
-  return loadFromPostgres(args.gameId);
+  const env = args.env ?? process.env;
+  if (currentPropsSource(env) !== 's3') return loadFromPostgres(args.gameId);
+  const store = args.store ?? websiteCurrentBoardStore(env) ?? defaultCurrentBoardStore();
+  return loadFromCurrentBoard({ gameId: args.gameId, now: args.now, store });
 }
 
-async function loadFromCurrentBoard(args: { gameId: string; now: Date; store?: CurrentBoardStore }): Promise<PropQuoteRow[]> {
+async function loadFromCurrentBoard(args: { gameId: string; now: Date; store: CurrentBoardStore }): Promise<PropQuoteRow[]> {
   const board = await readCurrentBoard({
-    store: args.store ?? defaultCurrentBoardStore(),
+    store: args.store,
     gameId: args.gameId,
     now: args.now.toISOString(),
     includeStale: true,
     allowAfterTip: true,
   });
-  if (!board.available) return [];
+  if (!board.available) {
+    if (board.reason === 'missing') return [];
+    throw new LivePropQuotesUnavailableError(`current board ${board.reason} for game ${args.gameId}`);
+  }
   const rows = board.rows.filter((row) =>
     row.line != null
     && row.marketType.toLowerCase() === 'over_under'
