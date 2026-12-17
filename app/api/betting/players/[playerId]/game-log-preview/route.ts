@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { requireBettingAuth } from '@/lib/auth/require-betting-auth';
+import { withGuestReadCache } from '@/lib/auth/guest-read';
 import {
   resolveAnalyticsPlayerId,
   getAnalyticsPlayerInfo,
@@ -15,14 +16,15 @@ const MAX_LIMIT = 40;
 /**
  * GET /api/betting/players/[playerId]/game-log-preview
  * Recent games + season averages for Props Explorer sidebar (client fetch).
- * Auth required (private betting API).
+ * Public read (guests browsing Props Explorer); see lib/auth/guest-read.ts.
  */
 export async function GET(
   request: NextRequest,
   { params }: { params: Promise<{ playerId: string }> }
 ) {
   const gate = await requireBettingAuth(request);
-  if (!gate.ok) return gate.response;
+  // Guests may read this (Props Explorer browsing is public). See lib/auth/guest-read.ts.
+  const guest = !gate.ok;
 
   try {
     const { playerId } = await params;
@@ -51,12 +53,12 @@ export async function GET(
       return NextResponse.json({ error: 'Player not found' }, { status: 404 });
     }
 
-    return NextResponse.json({
+    return withGuestReadCache(NextResponse.json({
       player: player as PlayerProfile,
       seasonAverages: seasonAverages as SeasonAverages,
       games: (gamesData.games ?? []) as GameLog[],
       resolvedPlayerId: resolvedId,
-    });
+    }), guest);
   } catch (error: unknown) {
     console.error('game-log-preview:', error);
     return NextResponse.json(

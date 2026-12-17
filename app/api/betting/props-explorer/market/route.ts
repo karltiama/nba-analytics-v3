@@ -11,10 +11,15 @@ import { sanitizePropMarketResearch } from '@/lib/entitlements/sanitize-prop-mar
  *
  * On-demand market research for one Explorer row.
  * Does not fan out across the visible table.
+ * Guests get the Free payload. Responses are never shared-cached: the body
+ * depends on the caller's plan.
  */
 export async function GET(request: NextRequest) {
   const gate = await requireBettingAuth(request);
-  if (!gate.ok) return gate.response;
+  const withCookies = (res: NextResponse) => {
+    res.headers.set('Cache-Control', 'private, no-store');
+    return gate.ok ? gate.withAuthCookies(res) : res;
+  };
   try {
     const sp = request.nextUrl.searchParams;
     const result = await getPropMarketResearch({
@@ -34,15 +39,15 @@ export async function GET(request: NextRequest) {
     });
 
     if ('error' in result) {
-      return gate.withAuthCookies(NextResponse.json({ error: result.error }, { status: result.status }));
+      return withCookies(NextResponse.json({ error: result.error }, { status: result.status }));
     }
 
-    const entitlement = await getUserEntitlements(gate.auth.userId);
+    const entitlement = await getUserEntitlements(gate.ok ? gate.auth.userId : '');
     const payload = sanitizePropMarketResearch(result, entitlement);
-    return gate.withAuthCookies(NextResponse.json(payload));
+    return withCookies(NextResponse.json(payload));
   } catch (error: unknown) {
     console.error('props-explorer-market:', error);
-    return gate.withAuthCookies(
+    return withCookies(
       NextResponse.json(
         {
           error: 'Failed to fetch prop market comparison',

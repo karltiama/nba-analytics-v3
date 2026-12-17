@@ -31,15 +31,15 @@ describe('E9 first-run page contract', () => {
   it('is a short skippable page, not a modal, asking only what changes the product', () => {
     expect(existsSync(join(ROOT, 'components/betting/OnboardingModal.tsx'))).toBe(false);
     expect(gate).not.toMatch(/Dialog|OnboardingModal/);
-    expect(welcome).toMatch(/Do this later/);
-    expect(welcome).toMatch(/Skip/);
+    expect(welcome).toMatch(/Skip for now/);
     expect(welcome).toMatch(/Where do you usually bet\?/);
     expect(welcome).toMatch(/Which books do you have accounts with\?/);
-    expect(welcome).toMatch(/What do you want to do first\?/);
+    // One screen: no "what first" question; welcome returns the user to where they were.
+    expect(welcome).not.toMatch(/What do you want to do first\?/);
     // Odds format is stored but not rendered anywhere yet, so the flow must not ask for it.
     expect(welcome).not.toMatch(/odds format|Paper trading|bankroll|favorite team|how much guidance/i);
     expect(welcome).not.toMatch(/lock|guaranteed|Start Winning|AI picks/i);
-    expect(welcome).toMatch(/destinationForIntent/);
+    expect(welcome).toMatch(/next \?\? SKIP_DESTINATION/);
     expect(gate).toMatch(/shouldRouteToWelcome/);
     expect(gate).toMatch(/existing_user_prompt/);
     expect(gate).not.toMatch(/signin_required/);

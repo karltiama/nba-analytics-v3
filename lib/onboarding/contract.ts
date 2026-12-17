@@ -173,18 +173,24 @@ export function resolveEligibility(input: {
 
 export const WELCOME_PATH = '/welcome';
 
-/** Full first-run flow, or just region + books (editing from Props Explorer). */
-export const WELCOME_STEPS = ['region', 'books', 'goal'] as const;
-export type WelcomeStep = (typeof WELCOME_STEPS)[number];
+/**
+ * Welcome is one optional screen: where you bet and which books you have.
+ * Visitors see real stories on /tonight before signing up, so welcome no longer
+ * asks what they want to do first; it returns them to where they were.
+ * 'region' and 'goal' stay parseable so old links land on the one screen.
+ */
+export const WELCOME_STEPS = ['books'] as const;
+export type WelcomeStep = 'region' | 'books' | 'goal';
 export type WelcomeMode = 'full' | 'books';
 
 export function welcomeStepsFor(mode: WelcomeMode): readonly WelcomeStep[] {
-  return mode === 'books' ? ['region', 'books'] : WELCOME_STEPS;
+  void mode;
+  return WELCOME_STEPS;
 }
 
 export function parseWelcomeStep(raw: string | null | undefined, mode: WelcomeMode): WelcomeStep {
-  const steps = welcomeStepsFor(mode);
-  return (steps as readonly string[]).includes(raw ?? '') ? (raw as WelcomeStep) : steps[0];
+  void raw;
+  return welcomeStepsFor(mode)[0];
 }
 
 export function welcomeHref(input: { next?: string | null; mode?: WelcomeMode } = {}): string {
