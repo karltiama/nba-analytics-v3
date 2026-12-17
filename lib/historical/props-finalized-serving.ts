@@ -3,7 +3,8 @@
  * This is the existing research and observation contracts. It does not read the three historical tables.
  */
 import { resolveEvTrack } from '@/lib/betting/ev-selection-policy';
-import type { PropsExplorerRow } from '@/lib/betting/props-explorer-serving';
+import { noVigProbability } from '@/lib/betting/market-probability';
+import type { PropsExplorerBestPrice, PropsExplorerRow } from '@/lib/betting/props-explorer-serving';
 import { PropsArchiveError, type PropsObjectStore, readPublishedGame } from '@/lib/historical/props-observation-archive';
 import { movementFor } from '@/lib/historical/props-observation';
 import { readResearchArtifact } from '@/lib/historical/props-research-archive';
@@ -15,6 +16,32 @@ function num(value: string | number | null): number | null {
   if (value == null) return null;
   const parsed = Number(value);
   return Number.isFinite(parsed) ? parsed : null;
+}
+
+function lineKey(row: ResearchLine, side: string): string {
+  return [row.playerId, row.propType.toLowerCase(), (row.marketType ?? '').toLowerCase(), side.toLowerCase(), row.lineValue].join('|');
+}
+
+/**
+ * Best price and vs-average across books quoting the same player, prop, side and line,
+ * over every row that passed the filters (not just the page). Mirrors the restoration product.
+ */
+function bestPricesFor(rows: ResearchLine[]): Map<string, { best: ResearchLine; avg: number; books: number; count: number }> {
+  const groups = new Map<string, ResearchLine[]>();
+  for (const row of rows) {
+    if (num(row.oddsDecimal) == null) continue;
+    const key = lineKey(row, row.side);
+    const list = groups.get(key) ?? [];
+    list.push(row);
+    groups.set(key, list);
+  }
+  const out = new Map<string, { best: ResearchLine; avg: number; books: number; count: number }>();
+  for (const [key, group] of groups) {
+    const avg = group.reduce((sum, row) => sum + (num(row.oddsDecimal) ?? 0), 0) / group.length;
+    const best = [...group].sort((a, b) => (num(b.oddsDecimal) ?? 0) - (num(a.oddsDecimal) ?? 0) || a.sportsbook.localeCompare(b.sportsbook))[0]!;
+    out.set(key, { best, avg, books: new Set(group.map((row) => row.sportsbook.toLowerCase())).size, count: group.length });
+  }
+  return out;
 }
 
 export async function serveFinalizedHistorical(input: {
@@ -111,8 +138,37 @@ export async function serveFinalizedHistorical(input: {
       observationsAvailable = false;
     }
   }
+  const marketWide = books.length <= 1;
+  const prices = page.length > 0 ? bestPricesFor(filtered) : new Map();
+  // Fair probability pairs a row with the same book's opposite side at the same line.
+  const opposite = new Map<string, ResearchLine>();
+  if (page.length > 0) {
+    for (const row of closings) {
+      if ((row.marketType ?? '').toLowerCase() !== 'over_under') continue;
+      opposite.set(`${row.sportsbook.toLowerCase()}|${lineKey(row, row.side)}`, row);
+    }
+  }
   const rows = page.map((row): PropsExplorerRow => {
     const lineValue = num(row.lineValue);
+    const oddsDecimal = num(row.oddsDecimal);
+    const group = prices.get(lineKey(row, row.side));
+    const bestDecimal = group ? num(group.best.oddsDecimal) : null;
+    const bestPrice: PropsExplorerBestPrice | null = group && oddsDecimal != null && bestDecimal != null
+      ? {
+          oddsAmerican: group.best.oddsAmerican,
+          oddsDecimal: bestDecimal,
+          sportsbook: group.best.sportsbook,
+          bookCount: group.books,
+          isBest: oddsDecimal === bestDecimal,
+          vsAverage: group.count >= 2 && group.avg > 0 ? oddsDecimal / group.avg - 1 : null,
+          marketWide,
+        }
+      : null;
+    const otherSide = row.side.toLowerCase() === 'over' ? 'under' : row.side.toLowerCase() === 'under' ? 'over' : null;
+    const pair = otherSide && (row.marketType ?? '').toLowerCase() === 'over_under'
+      ? opposite.get(`${row.sportsbook.toLowerCase()}|${lineKey(row, otherSide)}`)
+      : undefined;
+    const fairProbability = pair ? noVigProbability(num(row.impliedProbability), num(pair.impliedProbability)) : null;
     const movement = observationsAvailable
       ? movementFor(observations, {
           gameId: Number(gameId),
@@ -137,8 +193,8 @@ export async function serveFinalizedHistorical(input: {
       oddsAmerican: row.oddsAmerican,
       oddsDecimal: num(row.oddsDecimal),
       impliedProbability: num(row.impliedProbability),
-      fairProbability: null,
-      bestPrice: null,
+      fairProbability,
+      bestPrice,
       arb: null,
       movement,
       movementAvailability: !observationsAvailable ? 'unavailable' : movement ? 'calculated' : 'empty',
