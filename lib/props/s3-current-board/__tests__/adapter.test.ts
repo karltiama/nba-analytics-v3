@@ -14,6 +14,7 @@ import { getPlayerPropsForExplorer } from '@/lib/betting/props-explorer-serving'
 import { loadS3CurrentLegQuotes } from '@/lib/parlay/s3-current-quotes';
 import { loadCurrentQuickBuilds } from '@/lib/quick-builds/current-board';
 import { readCurrentBoard } from '@/lib/props/s3-current-board/read';
+import { loadLivePropQuotes } from '@/lib/betting/live-props-quotes';
 import { resetVerifiedSnapshotCacheForTests } from '@/lib/props/s3-current-board/snapshot-cache';
 import { currentPropsSource } from '@/lib/props/s3-current-board/source';
 import { publishCurrentSnapshot, type PublishRequest } from '@/lambda/player-props-snapshot/src/f39b/publish';
@@ -72,6 +73,34 @@ describe('F39C current board adapter', () => {
 
   afterEach(() => {
     delete process.env.CURRENT_PROPS_SOURCE;
+  });
+
+  it('keeps the last pregame board readable after tip only for the follow-live card', async () => {
+    const store = new InMemoryPrototypeStore();
+    await publishGame(store, 502, 2, [
+      row(502, 10, '22.5', -115, -105),
+      row(502, 11, '8.5', -110, -110, 'FanDuel', 'rebounds'),
+      row(502, 12, '1.5', -120, 100, 'DraftKings', 'blocks'),
+    ]);
+    const midGame = new Date(Date.parse(TIP) + 90 * 60 * 1000);
+    // Bettable readers still see the board as expired.
+    expect(await readCurrentBoard({ store, gameId: '502', now: midGame.toISOString(), includeStale: true })).toMatchObject({ available: false, reason: 'expired' });
+    expect((await loadS3CurrentLegQuotes({
+      legs: [{ gameId: '502', playerId: '10', propType: 'points', side: 'over', line: 22.5 } as never],
+      vendors: [null],
+      bestBookEnabled: true,
+      now: midGame,
+      store,
+    })).quotesPerLeg.flat()).toEqual([]);
+
+    mockQuery.mockResolvedValueOnce([{ player_id: '10', full_name: 'Ten' }, { player_id: '11', full_name: 'Eleven' }]);
+    const quotes = await loadLivePropQuotes({ gameId: '502', now: midGame, env: { CURRENT_PROPS_SOURCE: 's3' }, store });
+    expect(quotes.map((q) => [q.playerId, q.playerName, q.propType, q.side, q.lineValue, q.oddsAmerican])).toEqual([
+      ['10', 'Ten', 'points', 'over', 22.5, -115],
+      ['10', 'Ten', 'points', 'under', 22.5, -105],
+      ['11', 'Eleven', 'rebounds', 'over', 8.5, -110],
+      ['11', 'Eleven', 'rebounds', 'under', 8.5, -110],
+    ]);
   });
 
   it('reads a complete current snapshot and rejects a bad manifest, a stale pointer, and an expired pointer', async () => {

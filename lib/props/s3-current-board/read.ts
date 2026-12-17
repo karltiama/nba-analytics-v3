@@ -298,6 +298,12 @@ export async function readCurrentBoard(args: {
   includeStale?: boolean;
   /** Explorer display only. Reads the one archive named by the current pointer. */
   includePrevious?: boolean;
+  /**
+   * Follow-live game card only. Keeps the last pregame board readable after tip
+   * as a reference line to grade the live box score against. Never for pricing,
+   * parlays or anything bettable: those must keep the expired result.
+   */
+  allowAfterTip?: boolean;
   cache?: VerifiedSnapshotCache;
   timing?: (timing: CurrentBoardReadTiming) => void;
 }): Promise<CurrentBoardResponse> {
@@ -352,7 +358,7 @@ export async function readCurrentBoard(args: {
   if (!Number.isFinite(nowMs) || !Number.isFinite(tipMs) || !Number.isFinite(observedMs)) {
     return finish(unavailable(args.gameId, 'unavailable'), null);
   }
-  if (nowMs >= tipMs) return finish(unavailable(args.gameId, 'expired'), null);
+  if (nowMs >= tipMs && args.allowAfterTip !== true) return finish(unavailable(args.gameId, 'expired'), null);
   const freshnessMs = args.freshnessMs ?? BASE_SCHEDULE_FRESHNESS_MS;
   const pastFreshness = nowMs - observedMs > freshnessMs;
   if (pastFreshness && args.includeStale !== true) return finish(unavailable(args.gameId, 'stale'), null);
