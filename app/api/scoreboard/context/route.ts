@@ -1,3 +1,4 @@
+import { unstable_cache } from 'next/cache';
 import { NextResponse, type NextRequest } from 'next/server';
 import { requireBettingAuth } from '@/lib/auth/require-betting-auth';
 import { serveCardContext } from '@/lib/scoreboard/card-context/serve';
@@ -7,7 +8,11 @@ import { websiteCurrentBoardStore } from '@/lib/props/s3-current-board/website-s
 
 export const dynamic = 'force-dynamic';
 
-const cardPropLines = createCardPropLinesLoader(() => websiteCurrentBoardStore());
+const cardPropLines = createCardPropLinesLoader(
+  () => websiteCurrentBoardStore(),
+  // Shared by every server instance. Each key names one published board, so a day is only cleanup.
+  (key, compute) => unstable_cache(compute, ['card-prop-lines', ...key], { revalidate: 86_400 })()
+);
 
 export async function GET(request: NextRequest) {
   const auth = await requireBettingAuth(request);
