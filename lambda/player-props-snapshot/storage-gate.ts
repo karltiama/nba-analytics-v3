@@ -10,6 +10,7 @@ import { CLUSTER_DATABASE_TOTAL_SQL } from '../../lib/ops/cluster-measurement';
 import type { AdmissionMeasurement } from '../../lib/ops/storage-admission';
 import {
   admitPersistentWrite,
+  transitionReservation,
   type StorageAdmissionDecision,
   type StorageReservationStore,
 } from '../../lib/ops/storage-admission';
@@ -189,6 +190,24 @@ export async function admitPropsS3Control(input: {
 }
 
 /**
+ * Protected bytes this measurement does not already include. A settled hold whose
+ * write the measurement already sees drops out, the same reconcile step reserve() runs.
+ * Active holds always count.
+ */
+function uncoveredProtectedBytes(
+  ledger: Parameters<typeof transitionReservation>[0],
+  measurement: AdmissionMeasurement
+): number | null {
+  if (typeof measurement.measuredAt !== 'string') return ledger.protectedBytes;
+  const reconciled = transitionReservation(ledger, {
+    type: 'reconcile',
+    measurementAt: measurement.measuredAt,
+    databaseObservedAt: measurement.databaseObservedAt,
+  });
+  return reconciled.ok ? reconciled.ledger.protectedBytes : null;
+}
+
+/**
  * One controller claim. The 350,000,000-byte operating target is tighter than the halt.
  * Crossing either one refuses the claim. The bound stays the measured controller envelope.
  */
@@ -212,7 +231,9 @@ export async function admitPropsController(input: {
     return halt('cluster measurement failed; refusing the write', 'unmeasured', boundBytes);
   }
   const seen = await input.reservations.readLedger();
-  const projected = clusterBytes + seen.ledger.protectedBytes + boundBytes;
+  const protectedBytes = uncoveredProtectedBytes(seen.ledger, input.measurement);
+  if (protectedBytes == null) return halt('reservation ledger is unreadable', 'unmeasured', boundBytes);
+  const projected = clusterBytes + protectedBytes + boundBytes;
   if (!Number.isSafeInteger(projected) || projected >= CLUSTER_WARNING_BYTES) {
     return halt('operating target leaves no room for the controller write', 'warning', boundBytes);
   }

@@ -89,4 +89,57 @@ describe('props controller admission', () => {
     expect(ledger.ledger.active['controller-beside']).toBeUndefined();
     expect(ledger.ledger.active['scoreboard-hold']?.boundBytes).toBe(29_179_904);
   });
+
+  // Dec 17 2026: injuries settled a 15.1 MB hold at 08:00:15 ET; the 08:00:24 controller
+  // measurement already included that write but the pre-check still counted the hold.
+  const INJURY_BOUND = 15_100_000;
+  const EARLIER = '2026-12-02T15:59:50.000Z';
+
+  async function settledInjuryHold(reservations: MemoryStorageReservationStore, observedThrough: string) {
+    const reserved = await reservations.reserve({
+      invocationId: 'injuries-run',
+      writerId: 'injuries-collector',
+      operation: 'injuries',
+      boundBytes: INJURY_BOUND,
+      roomBytes: CLUSTER_HALT_BYTES,
+      measurementAt: '2026-12-02T15:59:40.000Z',
+    });
+    expect(reserved.ok).toBe(true);
+    await reservations.settle({
+      invocationId: 'injuries-run',
+      writerId: 'injuries-collector',
+      boundBytes: INJURY_BOUND,
+      settledAt: EARLIER,
+      measurementAt: EARLIER,
+      observedThrough,
+    });
+  }
+
+  it('ignores a settled hold that the newer measurement already includes', async () => {
+    const reservations = new MemoryStorageReservationStore();
+    await settledInjuryHold(reservations, EARLIER);
+    const cluster = CLUSTER_WARNING_BYTES - 5_700_000;
+    const decision = await admitPropsController({
+      now: NOW,
+      invocationId: 'controller-after-injuries',
+      measurement: measurement(cluster),
+      reservations,
+    });
+    expect(decision.mode).toBe('current_only');
+    await decision.settle();
+  });
+
+  it('still counts a settled hold the measurement may not include yet', async () => {
+    const reservations = new MemoryStorageReservationStore();
+    await settledInjuryHold(reservations, NOW);
+    const cluster = CLUSTER_WARNING_BYTES - 5_700_000;
+    const decision = await admitPropsController({
+      now: NOW,
+      invocationId: 'controller-same-instant',
+      measurement: measurement(cluster),
+      reservations,
+    });
+    expect(decision.mode).toBe('halt');
+    expect(decision.reason).toBe('operating target leaves no room for the controller write');
+  });
 });
