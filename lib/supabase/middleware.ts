@@ -100,7 +100,8 @@ export async function updateSession(request: NextRequest) {
   } = await supabase.auth.getUser();
 
   if (isSessionProtectedHtmlPath(pathname) && !user) {
-    const redirectResponse = redirectToLogin(request);
+    // Guests often arrive here from public pages like /tonight. Say why, and offer signup.
+    const redirectResponse = redirectToLogin(request, { notice: 'account_needed' });
     for (const c of supabaseResponse.cookies.getAll()) {
       redirectResponse.cookies.set(c.name, c.value);
     }

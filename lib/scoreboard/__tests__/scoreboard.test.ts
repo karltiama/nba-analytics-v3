@@ -925,6 +925,14 @@ describe('isolation: preseason observations cannot reach modeling tables', () =>
         expect.soft(src, f).toMatch(/@\/lib\/scoreboard\/card-context\/serve/);
         continue;
       }
+      if (f === 'app/tonight/TonightClient.tsx') {
+        // Public slate page: the same read-only client hooks as the dashboard, nothing server-side.
+        for (const imp of src.matchAll(/@\/lib\/scoreboard\/[A-Za-z0-9_\/-]+/g)) {
+          expect.soft(imp[0], f).toMatch(/^@\/lib\/scoreboard\/(use-scoreboard|use-scoreboard-context|slate-merge)$/);
+        }
+        expect.soft(src, f).not.toMatch(/display\.scoreboard_/);
+        continue;
+      }
       if (f === 'app/dashboard/page.tsx') {
         for (const imp of src.matchAll(/@\/lib\/scoreboard\/(?:card-context\/client|[A-Za-z0-9_-]+)/g)) {
           expect.soft(imp[0], f).toMatch(presentationImport);

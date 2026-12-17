@@ -102,6 +102,7 @@ export type LandingCtaLocation = 'hero' | 'header' | 'feature_section';
 
 export type LandingCtaAction =
   | 'explore_court_context'
+  | 'see_tonight'
   | 'open_dashboard'
   | 'explore_props'
   | 'open_wowy'

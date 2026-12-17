@@ -1,5 +1,10 @@
+/**
+ * Intentionally public (like /api/scoreboard). The pregame stories are the same
+ * for every visitor and hold no user data, so logged-out visitors on /tonight and
+ * the landing page can read them. Responses are edge-cached (see
+ * CARD_CONTEXT_CACHE_CONTROL) so anonymous traffic does not add database load.
+ */
 import { NextResponse, type NextRequest } from 'next/server';
-import { requireBettingAuth } from '@/lib/auth/require-betting-auth';
 import { serveCardContext } from '@/lib/scoreboard/card-context/serve';
 import { createPgScoreboardStore } from '@/lib/scoreboard/store';
 import { createCardPropLinesLoader } from '@/lib/props/card-prop-lines';
@@ -10,9 +15,6 @@ export const dynamic = 'force-dynamic';
 const cardPropLines = createCardPropLinesLoader(() => websiteCurrentBoardStore());
 
 export async function GET(request: NextRequest) {
-  const auth = await requireBettingAuth(request);
-  if (!auth.ok) return auth.response;
-
   const now = new Date();
   const result = await serveCardContext({
     env: process.env,
@@ -30,7 +32,5 @@ export async function GET(request: NextRequest) {
     loadPropLines: async (gameId) => cardPropLines(gameId, now),
   });
 
-  return auth.withAuthCookies(
-    NextResponse.json(result.body, { status: result.status, headers: result.headers })
-  );
+  return NextResponse.json(result.body, { status: result.status, headers: result.headers });
 }

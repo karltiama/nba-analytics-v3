@@ -18,7 +18,8 @@ describe('landing honesty contract (E10)', () => {
     expect(page).toMatch(/<SiteFooter \/>/);
     expect(footer).toMatch(/Court Context/);
     expect(page).not.toMatch(/NBAEdge/);
-    expect(hero).toMatch(/Explore Court Context/);
+    expect(hero).toMatch(/See tonight&apos;s games/);
+    expect(hero).toMatch(/href="\/tonight"/);
     expect(hero).not.toMatch(/Start Winning/);
     const auth = read('components/auth/AuthSplitLayout.tsx');
     expect(hero).not.toMatch(/injuries/);
