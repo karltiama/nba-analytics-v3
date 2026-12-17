@@ -181,7 +181,7 @@ resource "aws_iam_role_policy" "scoreboard_s3_archive" {
 
 resource "aws_lambda_function" "scoreboard" {
   count            = var.scoreboard_create ? 1 : 0
-  filename         = data.archive_file.scoreboard[0].output_path
+  filename         = var.use_exact_deployed_artifacts ? local.exact_deployed_artifact.scoreboard : data.archive_file.scoreboard[0].output_path
   function_name    = var.scoreboard_lambda_function_name
   role             = aws_iam_role.lambda_scoreboard_execution[0].arn
   handler          = "index.handler"
@@ -189,7 +189,7 @@ resource "aws_lambda_function" "scoreboard" {
   architectures    = ["x86_64"]
   timeout          = var.scoreboard_lambda_timeout
   memory_size      = var.scoreboard_lambda_memory_size
-  source_code_hash = data.archive_file.scoreboard[0].output_base64sha256
+  source_code_hash = var.use_exact_deployed_artifacts ? filebase64sha256(local.exact_deployed_artifact.scoreboard) : data.archive_file.scoreboard[0].output_base64sha256
 
   environment {
     variables = merge(

@@ -56,14 +56,14 @@ data "aws_lambda_function" "nightly_bdl_live" {
 }
 
 resource "aws_lambda_function" "nightly_bdl_updater" {
-  filename         = data.archive_file.nightly_bdl.output_path
+  filename         = var.use_exact_deployed_artifacts ? local.exact_deployed_artifact.nightly : data.archive_file.nightly_bdl.output_path
   function_name    = var.lambda_function_name
   role             = aws_iam_role.lambda_nightly_bdl_execution.arn
   handler          = "dist/index.handler"
   runtime          = "nodejs22.x"
   timeout          = var.lambda_timeout
   memory_size      = var.lambda_memory_size
-  source_code_hash = data.archive_file.nightly_bdl.output_base64sha256
+  source_code_hash = var.use_exact_deployed_artifacts ? filebase64sha256(local.exact_deployed_artifact.nightly) : data.archive_file.nightly_bdl.output_base64sha256
 
   # The plan may replace the deployed F7.3 package with this directory's archive.
   # Any other live hash fails the plan.
@@ -155,14 +155,14 @@ data "archive_file" "odds_pre_game" {
 }
 
 resource "aws_lambda_function" "odds_pre_game_snapshot" {
-  filename         = data.archive_file.odds_pre_game.output_path
+  filename         = var.use_exact_deployed_artifacts ? local.exact_deployed_artifact.odds : data.archive_file.odds_pre_game.output_path
   function_name    = var.odds_lambda_function_name
   role             = aws_iam_role.lambda_odds_execution.arn
   handler          = "index.handler"
   runtime          = "nodejs22.x"
   timeout          = var.odds_lambda_timeout
   memory_size      = var.odds_lambda_memory_size
-  source_code_hash = data.archive_file.odds_pre_game.output_base64sha256
+  source_code_hash = var.use_exact_deployed_artifacts ? filebase64sha256(local.exact_deployed_artifact.odds) : data.archive_file.odds_pre_game.output_base64sha256
 
   environment {
     variables = merge(
@@ -306,14 +306,14 @@ data "archive_file" "injuries_snapshot" {
 }
 
 resource "aws_lambda_function" "injuries_snapshot" {
-  filename         = data.archive_file.injuries_snapshot.output_path
+  filename         = var.use_exact_deployed_artifacts ? local.exact_deployed_artifact.injuries : data.archive_file.injuries_snapshot.output_path
   function_name    = var.injuries_lambda_function_name
   role             = aws_iam_role.lambda_injuries_execution.arn
   handler          = "dist/index.handler"
   runtime          = "nodejs22.x"
   timeout          = var.injuries_lambda_timeout
   memory_size      = var.injuries_lambda_memory_size
-  source_code_hash = filebase64sha256("${path.module}/../lambda/injuries-snapshot/.package/dist/index.js")
+  source_code_hash = var.use_exact_deployed_artifacts ? lookup(var.exact_preserved_source_code_hashes, "injuries-snapshot", filebase64sha256(local.exact_deployed_artifact.injuries)) : filebase64sha256("${path.module}/../lambda/injuries-snapshot/.package/dist/index.js")
 
   environment {
     variables = merge(
@@ -396,7 +396,7 @@ resource "aws_sqs_queue" "player_props_game_queue" {
 }
 
 resource "aws_lambda_function" "player_props_worker" {
-  filename                       = data.archive_file.player_props.output_path
+  filename                       = var.use_exact_deployed_artifacts ? local.exact_deployed_artifact.props_worker : data.archive_file.player_props.output_path
   function_name                  = var.player_props_lambda_function_name
   role                           = aws_iam_role.lambda_player_props_execution.arn
   handler                        = "worker.handler"
@@ -404,7 +404,7 @@ resource "aws_lambda_function" "player_props_worker" {
   timeout                        = var.player_props_lambda_timeout
   memory_size                    = var.player_props_lambda_memory_size
   reserved_concurrent_executions = var.player_props_apply_reserved_concurrency ? var.player_props_worker_reserved_concurrency : null
-  source_code_hash               = local.player_props_bundle_hash
+  source_code_hash               = var.use_exact_deployed_artifacts ? filebase64sha256(local.exact_deployed_artifact.props_worker) : local.player_props_bundle_hash
 
   environment {
     variables = merge(
@@ -472,14 +472,14 @@ resource "aws_lambda_event_source_mapping" "player_props_worker_queue" {
 }
 
 resource "aws_lambda_function" "player_props_controller" {
-  filename         = data.archive_file.player_props.output_path
+  filename         = var.use_exact_deployed_artifacts ? local.exact_deployed_artifact.props_controller : data.archive_file.player_props.output_path
   function_name    = var.player_props_controller_function_name
   role             = aws_iam_role.lambda_player_props_controller_execution.arn
   handler          = "controller.handler"
   runtime          = "nodejs22.x"
   timeout          = var.player_props_controller_timeout
   memory_size      = var.player_props_controller_memory_size
-  source_code_hash = local.player_props_bundle_hash
+  source_code_hash = var.use_exact_deployed_artifacts ? filebase64sha256(local.exact_deployed_artifact.props_controller) : local.player_props_bundle_hash
 
   environment {
     variables = merge(
@@ -488,7 +488,11 @@ resource "aws_lambda_function" "player_props_controller" {
         PROP_RAW_JSON_SAMPLE_RATE = "0"
       },
       local.ingestion_freeze_defaults,
-      var.player_props_lambda_env,
+      # The worker map carries PROPS_PUBLICATION_MODE. The controller does not.
+      {
+        for key, value in var.player_props_lambda_env : key => value
+        if key != "PROPS_PUBLICATION_MODE"
+      },
       var.player_props_controller_env,
       {
         SUPABASE_DB_URL        = lookup(var.player_props_lambda_env, "SUPABASE_DB_URL", lookup(var.player_props_controller_env, "SUPABASE_DB_URL", ""))
@@ -612,14 +616,14 @@ data "archive_file" "boxscore_scraper" {
 }
 
 resource "aws_lambda_function" "boxscore_scraper" {
-  filename         = data.archive_file.boxscore_scraper.output_path
+  filename         = var.use_exact_deployed_artifacts ? local.exact_deployed_artifact.boxscore : data.archive_file.boxscore_scraper.output_path
   function_name    = var.boxscore_lambda_function_name
   role             = aws_iam_role.lambda_boxscore_execution.arn
   handler          = "dist/index.handler"
   runtime          = "nodejs22.x"
   timeout          = var.boxscore_lambda_timeout
   memory_size      = var.boxscore_lambda_memory_size
-  source_code_hash = filebase64sha256("${path.module}/../lambda/boxscore-scraper/.package/dist/index.js")
+  source_code_hash = var.use_exact_deployed_artifacts ? lookup(var.exact_preserved_source_code_hashes, "boxscore-scraper", filebase64sha256(local.exact_deployed_artifact.boxscore)) : filebase64sha256("${path.module}/../lambda/boxscore-scraper/.package/dist/index.js")
 
   environment {
     variables = merge(local.ingestion_freeze_defaults, var.boxscore_lambda_env)

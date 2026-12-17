@@ -115,7 +115,7 @@ resource "aws_iam_role_policy" "game_status_sync_s3_archive" {
 
 resource "aws_lambda_function" "game_status_sync" {
   count            = var.game_status_sync_create ? 1 : 0
-  filename         = data.archive_file.game_status_sync[0].output_path
+  filename         = var.use_exact_deployed_artifacts ? local.exact_deployed_artifact.game_status : data.archive_file.game_status_sync[0].output_path
   function_name    = var.game_status_sync_lambda_function_name
   role             = aws_iam_role.lambda_game_status_sync_execution[0].arn
   handler          = "index.handler"
@@ -123,7 +123,7 @@ resource "aws_lambda_function" "game_status_sync" {
   architectures    = ["x86_64"]
   timeout          = var.game_status_sync_lambda_timeout
   memory_size      = var.game_status_sync_lambda_memory_size
-  source_code_hash = data.archive_file.game_status_sync[0].output_base64sha256
+  source_code_hash = var.use_exact_deployed_artifacts ? filebase64sha256(local.exact_deployed_artifact.game_status) : data.archive_file.game_status_sync[0].output_base64sha256
 
   environment {
     variables = merge(
