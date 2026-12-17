@@ -680,6 +680,41 @@ function emptyHistoricalExplorer(
   };
 }
 
+/** Games whose tip falls on an ET date, in tip-off order. */
+async function historicalDateGames(dateEt: string): Promise<{ gameId: string; awayAbbr: string | null; homeAbbr: string | null }[]> {
+  const rows = await query<{ game_id: string; away_abbr: string | null; home_abbr: string | null }>(
+    `SELECT g.game_id::text AS game_id,
+            t_away.abbreviation AS away_abbr,
+            t_home.abbreviation AS home_abbr
+       FROM analytics.games g
+       LEFT JOIN analytics.teams t_away ON t_away.team_id = g.away_team_id
+       LEFT JOIN analytics.teams t_home ON t_home.team_id = g.home_team_id
+      WHERE g.start_time >= ($1::timestamp AT TIME ZONE 'America/New_York')
+        AND g.start_time < (($1::timestamp + interval '1 day') AT TIME ZONE 'America/New_York')
+      ORDER BY g.start_time, g.game_id`,
+    [dateEt],
+  );
+  return (Array.isArray(rows) ? rows : []).map((row) => ({
+    gameId: String(row.game_id),
+    awayAbbr: teamAbbr(row.away_abbr),
+    homeAbbr: teamAbbr(row.home_abbr),
+  }));
+}
+
+/** Provider props carry player ids only. Names come from analytics.players. */
+async function historicalPlayerNames(playerIds: string[]): Promise<Map<string, string>> {
+  const names = new Map<string, string>();
+  if (playerIds.length === 0) return names;
+  const rows = await query<{ player_id: string; full_name: string | null }>(
+    `SELECT player_id::text AS player_id, full_name FROM analytics.players WHERE player_id::text = ANY($1::text[])`,
+    [playerIds],
+  );
+  for (const row of Array.isArray(rows) ? rows : []) {
+    if (row.full_name?.trim()) names.set(String(row.player_id), row.full_name.trim());
+  }
+  return names;
+}
+
 function liveCurrentRequest(input: GetPlayerPropsForExplorerInput, todayEt: string): boolean {
   return currentPropsSource() === 's3'
     && resolvePropsMarketContext({ dateEt: input.dateEt, todayEt }) === 'live';
@@ -727,11 +762,17 @@ export async function getPlayerPropsForExplorer(
     } else if (!input.restorationStore) {
       if (!currentRequest) return emptyHistoricalExplorer(input, 'unconfigured');
     } else if (!gameId) {
-      return emptyHistoricalExplorer(input, 'missing');
+      const { serveHistoricalDate } = await import('@/lib/historical/props-historical-date');
+      return serveHistoricalDate({
+        ...input,
+        store: input.restorationStore,
+        loadGames: historicalDateGames,
+        playerNames: historicalPlayerNames,
+      });
     } else {
       const population = await selectHistoricalPopulation(input.restorationStore, gameId);
       if (population === 'restoration') return serveHistoricalRestoration(input);
-      if (population === 'finalized') return serveFinalizedHistorical({ ...input, store: input.restorationStore });
+      if (population === 'finalized') return serveFinalizedHistorical({ ...input, store: input.restorationStore, playerNames: historicalPlayerNames });
       if (!(population === 'missing' && currentRequest)) {
         const reason =
           population === 'missing'
@@ -764,7 +805,7 @@ export async function getPlayerPropsForExplorer(
         unavailableGames: [{ gameId: input.gameId ?? '', reason: 'unconfigured' }],
       };
     }
-    return serveFinalizedHistorical({ ...input, store: input.restorationStore });
+    return serveFinalizedHistorical({ ...input, store: input.restorationStore, playerNames: historicalPlayerNames });
   }
   if (historicalPropsSource() === 'restoration') {
     const { serveHistoricalRestoration } = await import('@/lib/historical/props-restoration-product');

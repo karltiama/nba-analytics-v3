@@ -28,6 +28,11 @@ export async function serveFinalizedHistorical(input: {
   limit: number;
   offset: number;
   store: PropsObjectStore;
+  /**
+   * Fills player names the provider omitted (BDL props carry ids, not names).
+   * Runs before the player filter so name search works. Absent in tests.
+   */
+  playerNames?: (playerIds: string[]) => Promise<Map<string, string>>;
 }): Promise<{
   rows: PropsExplorerRow[];
   totalMatching: number;
@@ -67,13 +72,19 @@ export async function serveFinalizedHistorical(input: {
     const reason = err instanceof PropsArchiveError && err.code === 'missing' ? 'missing' : 'incomplete';
     return { ...base, selectedGame: { gameId, awayAbbr: null, homeAbbr: null, found: false }, unavailableGames: [{ gameId, reason }] };
   }
-  let observations: Awaited<ReturnType<typeof readPublishedGame>>['rows'] = [];
-  let observationsAvailable = true;
-  try {
-    observations = (await readPublishedGame(input.store, Number(gameId))).rows;
-  } catch (err) {
-    if (!(err instanceof PropsArchiveError) || err.code !== 'missing') throw err;
-    observationsAvailable = false;
+  if (input.playerNames) {
+    const unnamed = [...new Set(closings.filter((row) => !row.playerName?.trim()).map((row) => String(row.playerId)))];
+    if (unnamed.length > 0) {
+      let names = new Map<string, string>();
+      try {
+        names = await input.playerNames(unnamed);
+      } catch {
+        // Names are cosmetic. The closing lines still serve.
+      }
+      if (names.size > 0) {
+        closings = closings.map((row) => row.playerName?.trim() ? row : { ...row, playerName: names.get(String(row.playerId)) ?? row.playerName });
+      }
+    }
   }
   const books = (input.sportsbook ?? '').split(',').map((book) => book.trim().toLowerCase()).filter(Boolean);
   const propType = (input.propType ?? '').trim().toLowerCase();
@@ -89,6 +100,17 @@ export async function serveFinalizedHistorical(input: {
     return true;
   });
   const page = filtered.slice(Math.max(input.offset, 0), Math.max(input.offset, 0) + Math.max(input.limit, 0));
+  // The observation archive is ~18 MB unzipped for a full game. Only read it when rows need movement.
+  let observations: Awaited<ReturnType<typeof readPublishedGame>>['rows'] = [];
+  let observationsAvailable = true;
+  if (page.length > 0) {
+    try {
+      observations = (await readPublishedGame(input.store, Number(gameId))).rows;
+    } catch (err) {
+      if (!(err instanceof PropsArchiveError) || err.code !== 'missing') throw err;
+      observationsAvailable = false;
+    }
+  }
   const rows = page.map((row): PropsExplorerRow => {
     const lineValue = num(row.lineValue);
     const movement = observationsAvailable
