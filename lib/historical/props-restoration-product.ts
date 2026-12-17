@@ -361,6 +361,8 @@ export async function serveHistoricalRestoration(input: {
   limit: number;
   offset: number;
   restorationStore?: PropsObjectStore | null;
+  /** Fills names the restored rows lack, before the player filter. Absent in tests. */
+  playerNames?: (playerIds: string[]) => Promise<Map<string, string>>;
 }): Promise<{
   rows: PropsExplorerRow[];
   totalMatching: number;
@@ -419,7 +421,22 @@ export async function serveHistoricalRestoration(input: {
   const side = (input.side || 'all').toLowerCase();
   const playerName = (input.playerName ?? '').trim().toLowerCase();
   const propType = (input.propType ?? '').trim().toLowerCase();
-  let views = viewClosing(loaded.artifact).filter((row) => {
+  let allViews = viewClosing(loaded.artifact);
+  if (input.playerNames) {
+    const unnamed = [...new Set(allViews.filter((view) => !view.playerName?.trim()).map((view) => String(view.playerId)))];
+    if (unnamed.length > 0) {
+      let names = new Map<string, string>();
+      try {
+        names = await input.playerNames(unnamed);
+      } catch {
+        // Names are cosmetic. The closing lines still serve.
+      }
+      if (names.size > 0) {
+        allViews = allViews.map((view) => view.playerName?.trim() ? view : { ...view, playerName: names.get(String(view.playerId)) ?? view.playerName });
+      }
+    }
+  }
+  let views = allViews.filter((row) => {
     if (marketType !== 'all' && (row.marketType ?? '').toLowerCase() !== marketType) return false;
     if (side !== 'all' && (row.side ?? '').toLowerCase() !== side) return false;
     if (propType && (row.propType ?? '').toLowerCase() !== propType) return false;

@@ -155,6 +155,17 @@ describe('restoration product reads', () => {
     const empty = await serveHistoricalRestoration({ dateEt: '2026-10-21', gameId: '940003', limit: 25, offset: 0, restorationStore: store });
     expect(empty.rows).toHaveLength(1);
     expect(empty.rows[0]?.movementAvailability).toBe('empty');
+
+    // Restored rows without a name get one from the roster, and name search finds them.
+    const unnamed = withGame(closing, CLOSING_COLUMNS, '940004');
+    unnamed[CLOSING_COLUMNS.indexOf('player_name')] = null;
+    await publishRestoration(store, buildRestorationArtifact({ gameId: '940004', snapshots: [], closing: [unnamed], firstSeen: [] }), { coverageComplete: false });
+    const named = await serveHistoricalRestoration({
+      dateEt: '2026-10-21', gameId: '940004', limit: 25, offset: 0, restorationStore: store, playerName: 'brunson',
+      playerNames: async (ids) => new Map(ids.map((id) => [id, 'Jalen Brunson'])),
+    });
+    expect(named.totalMatching).toBe(1);
+    expect(named.rows[0]?.playerName).toBe('Jalen Brunson');
   });
 
   it('keeps the closing archive when provenance retrieval is denied', async () => {
