@@ -488,10 +488,18 @@ export function GameCard({
     scoreboardPresentation && contextKind === 'pregame' && game.pregameContext?.schedule && game.pregameContext.injuries
       ? game.pregameContext
       : null;
-  const story = phase === 'pregame' ? pregameLines?.story ?? null : null;
-  const storyMode = phase === 'pregame' && !samplePreview && Boolean(story || game.storyPending);
+  // Landing sample cards carry a fixed story, so they show the same story-first layout as the dashboard.
+  const sampleStory =
+    samplePreview && !scoreboardPresentation && !schedulePreview ? game.pregameContext?.story ?? null : null;
+  const story = sampleStory ?? (phase === 'pregame' ? pregameLines?.story ?? null : null);
+  const storyMode =
+    sampleStory != null || (phase === 'pregame' && !samplePreview && Boolean(story || game.storyPending));
   const storyRest = story
-    ? restNote(pregameLines?.restTeams ?? null, game.awayTeam.abbreviation, game.homeTeam.abbreviation)
+    ? restNote(
+        (sampleStory ? game.pregameContext?.restTeams : pregameLines?.restTeams) ?? null,
+        game.awayTeam.abbreviation,
+        game.homeTeam.abbreviation
+      )
     : null;
   const contextText = pregameLines
     ? undefined
@@ -525,7 +533,7 @@ export function GameCard({
 
   return (
     <div
-      className={`bg-white border border-[#DCE9EA] rounded-2xl shadow-sm overflow-hidden${scoreboardPresentation ? ' h-full' : ''}${storyMode ? ' flex flex-col' : ''}`}
+      className={`bg-white border border-[#DCE9EA] rounded-2xl shadow-sm overflow-hidden${scoreboardPresentation || storyMode ? ' h-full' : ''}${storyMode ? ' flex flex-col' : ''}`}
       data-game-id={game.id}
       aria-busy={storyMode && !story ? true : undefined}
       data-presentation={presentation}

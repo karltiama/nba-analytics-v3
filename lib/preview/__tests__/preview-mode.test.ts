@@ -227,6 +227,18 @@ describe('preview analytics and render', () => {
     expect(track).toHaveBeenCalledOnce();
   });
 
+  it('renders the default landing sample cards in the story-first dashboard layout', () => {
+    const html = renderToStaticMarkup(FeaturedGames());
+    expect(html.match(/data-story="/g)).toHaveLength(3);
+    expect(html).toContain('Knicks on tired legs in Boston');
+    expect(html).toContain('NYK on a back-to-back');
+    expect(html).toContain('data-line-chart');
+    expect(html).toContain('data-story-ranks');
+    expect(html).toContain('Props affected without Reaves');
+    expect(html).toContain('href="/dashboard"');
+    expect(html).not.toContain('/betting/games/demo-');
+  });
+
   it('renders the subtle badge and preview landing games through production components', () => {
     expect(renderToStaticMarkup(PreviewScenarioBadge({ scenario: null }))).toBe('');
     expect(renderToStaticMarkup(PreviewScenarioBadge({ scenario: 'mobile-dense' }))).toContain(
