@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MemoryStorageReservationStore } from '@/lib/ops/storage-admission';
 import { CLUSTER_HALT_BYTES } from '@/lib/ops/storage-budget';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { estimateNightlyWindowPayloadBytes, nightlyBatchRefusal, scheduledNightlyWindowRefusal } from '../storage-admission';
 import { CURRENT_SEASON_BOX_OPERATION_CAP_BYTES, decideLabeledStorageWrite } from '@/lib/ops/storage-budget';
 
@@ -593,7 +593,9 @@ describe('nightly storage admission', () => {
     }
   });
 
-  it('accepts the measured November 19 documents and still rejects one byte over the game cap', () => {
+  it.skipIf(!existsSync('D:/court-context-backups/rollbacks/nightly-bdl-updater/f72-capture'))(
+    'accepts the measured November 19 documents and still rejects one byte over the game cap',
+    () => {
     const capture = 'D:/court-context-backups/rollbacks/nightly-bdl-updater/f72-capture';
     const stats = JSON.parse(readFileSync(`${capture}/stats.json`, 'utf8')) as Record<string, unknown>[];
     const box = JSON.parse(readFileSync(`${capture}/box-games.json`, 'utf8')) as Record<string, unknown>[];
