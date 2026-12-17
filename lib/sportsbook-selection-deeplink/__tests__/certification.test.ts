@@ -215,7 +215,7 @@ describe('gates + aggregation + sanitize', () => {
     expect(report.apiKeyPresentInArtifact).toBe(false);
     expect(() => assertNoSecretsInReport(report)).not.toThrow();
     expect(() =>
-      assertNoSecretsInReport({ ...report, apiKey: 'ffa7ee7b303ca96cf1458669bbf77e3b' })
+      assertNoSecretsInReport({ ...report, apiKey: 'test-odds-api-key-not-real' })
     ).toThrow();
 
     const md = formatCertificationMarkdown(report);
