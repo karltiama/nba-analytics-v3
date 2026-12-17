@@ -13,12 +13,22 @@ import { computeMovement, type MovementObservation, type PropsExplorerMovement }
 
 export const PROPS_OBSERVATION_SCHEMA = 'props-observations.v1' as const;
 
-/** Compressed game object. Checked before the body is buffered. */
-export const PROPS_ARCHIVE_MAX_COMPRESSED_BYTES = 2_000_000;
-/** Unzipped JSON. A small gzip that expands past this is refused. */
-export const PROPS_ARCHIVE_MAX_DECOMPRESSED_BYTES = 8_000_000;
-/** Above the measured ~5,000-row November game, below a memory-unbounded read. */
-export const PROPS_ARCHIVE_MAX_OBSERVATIONS = 20_000;
+/**
+ * Compressed game object. Checked before the body is buffered.
+ * Dec 2026 measured: ~1.5 MB for the largest 5-pull game (38,164 rows).
+ */
+export const PROPS_ARCHIVE_MAX_COMPRESSED_BYTES = 8_000_000;
+/**
+ * Unzipped JSON. A small gzip that expands past this is refused.
+ * Dec 2026 measured: ~478 bytes per observation, ~18 MB for a 38k-row game.
+ */
+export const PROPS_ARCHIVE_MAX_DECOMPRESSED_BYTES = 64_000_000;
+/**
+ * November games measured ~5,000 rows; Dec 14-15 games measured 30,584-38,164
+ * (5 pulls of ~6-9k rows). The old 20,000 cap blocked every game from Dec 15.
+ * This leaves ~3x headroom while one game is still decompressed at a time.
+ */
+export const PROPS_ARCHIVE_MAX_OBSERVATIONS = 120_000;
 export const PROPS_ARCHIVE_MAX_POINTER_BYTES = 65_536;
 /** One game is decompressed at a time. A slate may name this many games. */
 export const PROPS_ARCHIVE_MAX_GAMES_PER_QUERY = 32;

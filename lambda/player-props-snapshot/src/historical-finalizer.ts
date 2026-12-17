@@ -17,11 +17,13 @@ import { readResearchArtifact } from '@/lib/historical/props-research-archive';
 import type { ResearchGame } from '@/lib/historical/props-research';
 import { verifyStoredArchive, type ArchivePutStore } from './player-prop-snapshot-archive';
 
-const MAX_GAMES = 5;
+/** A full NBA slate is 15 games, so one daily pass can clear a whole night. */
+const MAX_GAMES = 15;
 const LOCK_KEY = 874210;
 export const FINALIZER_PUBLICATION_CAP = MAX_GAMES;
 export const FINALIZER_CANDIDATE_CAP = 40;
-export const FINALIZER_ARCHIVE_READ_CAP = 80;
+/** Games carry ~5 pulls each; 15 games need 75 reads, with room for a retry pull. */
+export const FINALIZER_ARCHIVE_READ_CAP = 100;
 export const FINALIZER_DAILY_LOOKBACK_HOURS = 48;
 
 export type FinalizerMode = 'daily' | 'backlog';
@@ -275,6 +277,13 @@ export async function executeHistoricalFinalizer(input: {
           results.push({ gameId, status: 'conflict', reason: 'immutable_archive' });
           continue;
         }
+        // One game's data problem must not stop the rest of the slate. Infrastructure
+        // errors (S3, database) still throw so the run is retried as a whole.
+        const gameProblem = finalizerGameProblem(err);
+        if (gameProblem) {
+          results.push({ gameId, status: 'failed', reason: gameProblem });
+          continue;
+        }
         throw err;
       }
     }
@@ -282,6 +291,26 @@ export async function executeHistoricalFinalizer(input: {
   } finally {
     await counted.query('SELECT pg_advisory_unlock($1::int)', [LOCK_KEY]);
   }
+}
+
+/**
+ * Errors that describe one game's archive content rather than the environment.
+ * sortObservations and research encoding raise plain Errors for caps and shape.
+ */
+export function finalizerGameProblem(err: unknown): string | null {
+  if (err instanceof PropsArchiveError) {
+    // missing / not_covered can mean an S3 permission or read problem: let those throw.
+    if (err.code === 'too_large' || err.code === 'incomplete' || err.code === 'corrupt' || err.code === 'unsupported_schema') {
+      return err.code === 'too_large' ? 'too_large' : `archive_${err.code}`;
+    }
+    return null;
+  }
+  if (!(err instanceof Error)) return null;
+  if (/exceeds the (archive|output|object) cap/.test(err.message)) return 'too_large';
+  if (/^observation (id is duplicated|clock is missing observed_at)|^observed_at without a clock/.test(err.message)) {
+    return 'invalid_observation';
+  }
+  return null;
 }
 
 async function discoverGames(
@@ -610,6 +639,7 @@ async function runProductionFinalizer(parsed: { gameId?: string; mode: Finalizer
       queries: out.budgets.queries,
       archiveReads: out.budgets.archiveReads,
       publications: out.budgets.publications,
+      failed: (out.results ?? []).filter((row) => row.status === 'failed').length,
     }));
     return out;
   } finally {
