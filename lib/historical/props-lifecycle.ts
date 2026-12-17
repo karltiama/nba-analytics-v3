@@ -10,10 +10,10 @@
 
 import { createHash } from 'node:crypto';
 import { selectHistoricalPopulation } from '@/lib/historical/props-historical-selection';
-import { publishGameArchive, PropsArchiveError, type PropsObjectStore } from '@/lib/historical/props-observation-archive';
+import { buildGameArchive, publishGameArchive, PropsArchiveError, type PropsObjectStore } from '@/lib/historical/props-observation-archive';
 import { PROPS_OBSERVATION_SCHEMA, type PropsObservationV1 } from '@/lib/historical/props-observation';
 import { claimPublicationOwner } from '@/lib/historical/props-publication-owner';
-import { publishResearchArtifact } from '@/lib/historical/props-research-archive';
+import { encodeResearchArtifact, publishResearchArtifact } from '@/lib/historical/props-research-archive';
 import { readRestoration } from '@/lib/historical/props-source-archive';
 import { materializeResearch, type ResearchGame, type ResearchArtifact } from '@/lib/historical/props-research';
 
@@ -223,6 +223,10 @@ export async function finalizeHistoricalGame(input: {
   if (preview.status !== 'ready' || preview.artifact.completeness !== 'complete') {
     return { status: 'ambiguous_clock', observations: observations.length, research: null, publication: null, canonicalClosingPullId: null };
   }
+  // Size-check both objects before any write, so a cap failure cannot leave an
+  // observation archive published without its research artifact.
+  buildGameArchive(observations);
+  encodeResearchArtifact(preview.artifact);
   const before = await populationBeforePublication(input.researchStore, input.game.gameId);
   if (before !== 'missing' && before !== 'finalized') {
     return { status: before, observations: observations.length, research: null, publication: null, canonicalClosingPullId: null };
