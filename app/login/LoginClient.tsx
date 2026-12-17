@@ -69,6 +69,7 @@ export function LoginClient() {
   }
 
   const signupHref = `/signup?next=${encodeURIComponent(nextPath)}`;
+  const accountNeeded = searchParams.get('notice') === 'account_needed';
 
   return (
     <AuthSplitLayout
@@ -85,6 +86,15 @@ export function LoginClient() {
       <p className="type-body text-cc-secondary mt-2">
         Sign in to your Court Context account and get back to the game.
       </p>
+      {accountNeeded ? (
+        <Link
+          href={signupHref}
+          className="type-interactive mt-4 inline-flex min-h-[44px] w-full items-center justify-center rounded-xl border border-[#075B5C] px-4 text-[#075B5C] hover:bg-[#55ddb1]/20"
+          data-login-signup-cta
+        >
+          New here? Create a free account
+        </Link>
+      ) : null}
 
       <div className="mt-8">
         <ContinueWithGoogleButton nextPath={nextPath} disabled={loading} />

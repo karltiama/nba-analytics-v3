@@ -112,12 +112,13 @@ describe('E9 onboarding contract', () => {
     expect(welcomeHref({ mode: 'books', next: '/betting/props-explorer' })).toBe(
       '/welcome?mode=books&next=%2Fbetting%2Fprops-explorer'
     );
-    expect(welcomeStepsFor('full')).toEqual(['region', 'books', 'goal']);
-    expect(welcomeStepsFor('books')).toEqual(['region', 'books']);
+    expect(welcomeStepsFor('full')).toEqual(['books']);
+    expect(welcomeStepsFor('books')).toEqual(['books']);
     expect(parseWelcomeStep('books', 'full')).toBe('books');
-    expect(parseWelcomeStep('goal', 'books')).toBe('region');
-    expect(parseWelcomeStep(null, 'full')).toBe('region');
-    expect(parseWelcomeStep('nope', 'full')).toBe('region');
+    // Old links to removed steps land on the one screen.
+    expect(parseWelcomeStep('region', 'full')).toBe('books');
+    expect(parseWelcomeStep('goal', 'books')).toBe('books');
+    expect(parseWelcomeStep(null, 'full')).toBe('books');
   });
 
   it('reduces coachmarks for stats/advanced without gating features', () => {

@@ -164,7 +164,7 @@ const DEMO_GAMES: Game[] = [
 
 export function FeaturedGames({
   games = DEMO_GAMES,
-  description = 'Illustration only — not today’s live slate. Sign in to research historical props and parlays.',
+  description = 'Illustration only — not today’s live slate. See tonight’s real games with no account needed.',
 }: {
   games?: Game[];
   description?: string;
@@ -178,9 +178,9 @@ export function FeaturedGames({
         variant="watermark"
         title="Sample matchups"
         description={description}
-        href="/dashboard"
-        linkLabel="Open dashboard"
-        action="open_dashboard"
+        href="/tonight"
+        linkLabel="See tonight's real slate"
+        action="see_tonight"
       />
 
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 md:gap-6">

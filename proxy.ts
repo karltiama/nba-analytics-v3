@@ -10,6 +10,7 @@ export const config = {
     // Refresh session cookies on public marketing/auth pages too.
     // Do not session-gate `/` — logged-in users may still visit home.
     '/',
+    '/tonight',
     '/login',
     '/signup',
     '/forgot-password',

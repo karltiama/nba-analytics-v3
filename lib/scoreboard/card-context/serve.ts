@@ -1,5 +1,5 @@
 /**
- * GET /api/scoreboard/context. Auth stays in the route. This module only checks the
+ * GET /api/scoreboard/context (public). This module only checks the
  * serving flag, the date, and the two reads. A failed analytics read does not 500:
  * each known scoreboard game comes back unavailable.
  */
@@ -9,7 +9,8 @@ import { isScoreboardCardContextEnabled } from '@/lib/scoreboard/flags';
 import { CARD_CONTEXT_SCHEMA_VERSION, loadCardContextFacts, type CardContextEntry, type Sql } from './load';
 import { loadCardStories, type CardStoryEntry, type LoadPropLines } from './story-load';
 
-export const CARD_CONTEXT_CACHE_CONTROL = 'private, max-age=60';
+/** Public: the body is the same for every visitor. Edge cache keeps anonymous reads cheap. */
+export const CARD_CONTEXT_CACHE_CONTROL = 'public, s-maxage=60, stale-while-revalidate=120';
 
 const YMD = /^\d{4}-\d{2}-\d{2}$/;
 
