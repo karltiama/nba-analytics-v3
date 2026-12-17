@@ -123,3 +123,34 @@ describe('finalized past-date price columns', () => {
     expect(fdOver.fairProbability).toBeCloseTo(0.5 / (0.5 + 0.545455), 5);
   });
 });
+
+describe('one selected sportsbook is still compared with the market', () => {
+  it('finalized: a single book keeps the cross-book best price', async () => {
+    const { serveFinalizedHistorical } = await import('@/lib/historical/props-finalized-serving');
+    const store = new MemoryPropsObjectStore();
+    const startTime = '2026-12-15T00:00:00.000Z';
+    const pull = closingPull('960201', startTime, [7]);
+    const quote = (sportsbook: string, side: string, oddsAmerican: number, oddsDecimal: string, implied: string) => ({
+      playerId: 7, playerName: null, teamId: 1, sportsbook, propType: 'assists', marketType: 'over_under', side,
+      lineValue: '3.5', oddsAmerican, oddsDecimal, impliedProbability: implied, rawJsonPresent: true,
+    });
+    pull.rows = [
+      quote('caesars', 'over', 125, '2.2500', '0.444444'),
+      quote('fanduel', 'over', 142, '2.4200', '0.413223'),
+      quote('draftkings', 'over', 130, '2.3000', '0.434783'),
+    ];
+    await finalizeHistoricalGame({
+      game: { gameId: '960201', season: '2026', startTime, status: 'Final' },
+      requiredPullIds: [pull.pullRunId], pulls: [pull], observationStore: store, researchStore: store,
+    });
+    const one = await serveFinalizedHistorical({ dateEt: '2026-12-14', gameId: '960201', sportsbook: 'caesars', limit: 10, offset: 0, store });
+    expect(one.totalMatching).toBe(1);
+    expect(one.priceScope).toBe('market');
+    expect(one.rows[0]?.bestPrice).toMatchObject({ sportsbook: 'fanduel', bookCount: 3, isBest: false, marketWide: true });
+    expect(one.rows[0]?.bestPrice?.vsAverage).not.toBeNull();
+
+    const two = await serveFinalizedHistorical({ dateEt: '2026-12-14', gameId: '960201', sportsbook: 'caesars,draftkings', limit: 10, offset: 0, store });
+    expect(two.priceScope).toBe('selected_books');
+    expect(two.rows.find((row) => row.sportsbook === 'caesars')?.bestPrice).toMatchObject({ sportsbook: 'draftkings', bookCount: 2, marketWide: false });
+  });
+});

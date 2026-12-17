@@ -72,10 +72,11 @@ export async function serveFinalizedHistorical(input: {
   evFetchCap: null;
   sort: string;
   selectedGame: { gameId: string; awayAbbr: null; homeAbbr: null; found: boolean } | null;
-  priceScope: 'market';
+  priceScope: 'market' | 'selected_books';
   unavailableGames?: { gameId: string; reason: 'missing' | 'invalid_game' | 'incomplete' }[];
 }> {
   const gameId = (input.gameId ?? '').trim();
+  const scopeBooks = (input.sportsbook ?? '').split(',').map((book) => book.trim()).filter(Boolean);
   const base = {
     rows: [] as PropsExplorerRow[],
     totalMatching: 0,
@@ -87,7 +88,8 @@ export async function serveFinalizedHistorical(input: {
     calibrationVersion: null,
     evFetchCap: null,
     sort: 'snapshot_at',
-    priceScope: 'market' as const,
+    // Same rule as priceScopeForBooks: one book is compared with the whole market.
+    priceScope: scopeBooks.length === 1 ? 'market' as const : 'selected_books' as const,
   };
   if (!/^[0-9]+$/.test(gameId)) {
     return { ...base, selectedGame: null, unavailableGames: [{ gameId, reason: 'invalid_game' }] };
@@ -118,14 +120,14 @@ export async function serveFinalizedHistorical(input: {
   const side = (input.side ?? 'all').toLowerCase();
   const marketType = (input.marketType ?? 'over_under').toLowerCase();
   const playerName = (input.playerName ?? '').trim().toLowerCase();
-  const filtered = closings.filter((row) => {
+  const marketRows = closings.filter((row) => {
     if (marketType !== 'all' && (row.marketType ?? '').toLowerCase() !== marketType) return false;
     if (side !== 'all' && row.side.toLowerCase() !== side) return false;
     if (propType && row.propType.toLowerCase() !== propType) return false;
     if (playerName && !(row.playerName ?? '').toLowerCase().includes(playerName)) return false;
-    if (books.length > 0 && !books.includes(row.sportsbook.trim().toLowerCase())) return false;
     return true;
   });
+  const filtered = books.length > 0 ? marketRows.filter((row) => books.includes(row.sportsbook.trim().toLowerCase())) : marketRows;
   const page = filtered.slice(Math.max(input.offset, 0), Math.max(input.offset, 0) + Math.max(input.limit, 0));
   // The observation archive is ~18 MB unzipped for a full game. Only read it when rows need movement.
   let observations: Awaited<ReturnType<typeof readPublishedGame>>['rows'] = [];
@@ -139,7 +141,8 @@ export async function serveFinalizedHistorical(input: {
     }
   }
   const marketWide = books.length <= 1;
-  const prices = page.length > 0 ? bestPricesFor(filtered) : new Map();
+  // One book (or none) is compared with every book; 2+ books only with each other.
+  const prices = page.length > 0 ? bestPricesFor(marketWide ? marketRows : filtered) : new Map();
   // Fair probability pairs a row with the same book's opposite side at the same line.
   const opposite = new Map<string, ResearchLine>();
   if (page.length > 0) {

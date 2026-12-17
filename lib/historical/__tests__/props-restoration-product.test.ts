@@ -166,6 +166,16 @@ describe('restoration product reads', () => {
     });
     expect(named.totalMatching).toBe(1);
     expect(named.rows[0]?.playerName).toBe('Jalen Brunson');
+
+    // One selected book is compared with every book on the same line.
+    const fd = withGame(closing, CLOSING_COLUMNS, '940005');
+    fd[CLOSING_COLUMNS.indexOf('sportsbook')] = 'fanduel';
+    fd[CLOSING_COLUMNS.indexOf('odds_american')] = '120';
+    const dk = withGame(closing, CLOSING_COLUMNS, '940005');
+    await publishRestoration(store, buildRestorationArtifact({ gameId: '940005', snapshots: [], closing: [dk, fd], firstSeen: [] }), { coverageComplete: false });
+    const single = await serveHistoricalRestoration({ dateEt: '2026-10-21', gameId: '940005', limit: 25, offset: 0, restorationStore: store, sportsbook: 'draftkings' });
+    expect(single.totalMatching).toBe(1);
+    expect(single.rows[0]?.bestPrice).toMatchObject({ sportsbook: 'fanduel', bookCount: 2, isBest: false, marketWide: true });
   });
 
   it('keeps the closing archive when provenance retrieval is denied', async () => {
