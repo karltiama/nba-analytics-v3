@@ -37,6 +37,10 @@ const ALLOWED_IMPORTERS = new Set([
   'scripts/storage-it-prepare.ts',
   'scripts/storage-bench.ts',
   'lambda/acquisition-retention/index.ts',
+  // M.0B bounded starters recovery: operator CLI, archive-before-serve. Not a Lambda; no retention executor.
+  'lib/postgame/starters-recovery.ts',
+  'scripts/ingestion/backfill-game-starters-2026.ts',
+  'scripts/ingestion/verify-starters-recovery.ts',
 ]);
 const PRODUCTION_IMPORTERS = [
   'lib/games/status-sync-acquisition.ts',
