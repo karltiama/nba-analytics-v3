@@ -75,9 +75,22 @@ export function seasonContainingEtDate(ymd: string): string | null {
   return found;
 }
 
+/**
+ * Scheduled odds may wait 2000ms to 13000ms between requests. 2000ms is 30 req/min across every
+ * worker on the shared bucket, 5% of the 600 req/min plan limit.
+ * Keep equal to PROPS_LIVE_INTERVAL_MIN_MS / MAX_MS in player-props-snapshot/src/limiter-guard.ts.
+ */
+export const ODDS_LIVE_INTERVAL_MIN_MS = 2_000;
+export const ODDS_LIVE_INTERVAL_MAX_MS = 13_000;
+
+function intervalAllowed(raw: string): boolean {
+  if (!/^\d+$/.test(raw)) return false;
+  const ms = Number(raw);
+  return ms >= ODDS_LIVE_INTERVAL_MIN_MS && ms <= ODDS_LIVE_INTERVAL_MAX_MS;
+}
+
 export function assertNormalLiveLimiter(env: Record<string, string | undefined>): void {
   const expected: Record<string, string> = {
-    BDL_RATE_LIMIT_INTERVAL_MS: '13000',
     BDL_RATE_LIMIT_MAX_REQUESTS: '1',
     BDL_RATE_LIMIT_BURST: '1',
     BDL_RATE_LIMIT_MAX_RETRIES: '0',
@@ -85,6 +98,7 @@ export function assertNormalLiveLimiter(env: Record<string, string | undefined>)
   const mismatches = Object.entries(expected)
     .filter(([key, value]) => env[key] !== value)
     .map(([key]) => key);
+  if (!intervalAllowed(env.BDL_RATE_LIMIT_INTERVAL_MS ?? '')) mismatches.unshift('BDL_RATE_LIMIT_INTERVAL_MS');
   if (mismatches.length > 0) {
     throw new Error(`odds normal limiter refused: ${mismatches.join(', ')}`);
   }
