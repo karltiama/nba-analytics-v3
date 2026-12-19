@@ -14,6 +14,7 @@ import {
   type InjuryRetentionMode,
   type InjuryRetentionReport,
 } from '../../lib/injuries/daily-retention';
+import { CLUSTER_DATABASE_TOTAL_SQL } from '../../lib/ops/cluster-measurement';
 import { evaluateDestructivePruneGate } from '../../lib/prune/env-gate';
 
 export const INJURY_RETENTION_LOGIN = 'court_context_injury_retention';
@@ -86,6 +87,8 @@ export async function handler(): Promise<InjuryRetentionReport> {
       mode,
       rawPrefix: env.NBA_RAW_PREFIX,
     });
+    // Read after the deletes. A failure here raises, so a missing reading is not silent.
+    const size = await pool.query(CLUSTER_DATABASE_TOTAL_SQL);
     console.log(JSON.stringify({
       event: 'injury_retention_result',
       mode: report.mode,
@@ -94,6 +97,8 @@ export async function handler(): Promise<InjuryRetentionReport> {
       archivedRows: report.archivedRows,
       deletedRows: report.deletedRows,
       deferredDays: report.deferredDays,
+      // A JSON number: the storage alarm compares it with >=.
+      clusterBytes: Number(size.rows[0]?.cluster_bytes),
       days: report.days.length,
       failures: report.days.filter((day) => day.reason != null).map((day) => ({ day: day.day, reason: day.reason })),
       durationMs: Date.now() - started,

@@ -4,6 +4,10 @@
 #
 # The alarm_description values are the readable text. The previous production
 # wording is kept in the rollback comments at the bottom.
+#
+# Budget, rate-limit and incomplete results have no alarm of their own. Every one of them makes the
+# run's success false (summarizeClassifications), so odds_acquisition_failure already fires. The
+# cause is in the odds_acquisition log line: budgetExhausted, provider429, incomplete, status.
 
 resource "aws_cloudwatch_metric_alarm" "odds_acquisition_failure" {
   alarm_name          = "court-context-odds-acquisition-failure"
@@ -23,86 +27,6 @@ resource "aws_cloudwatch_metric_alarm" "odds_acquisition_failure" {
 import {
   to = aws_cloudwatch_metric_alarm.odds_acquisition_failure
   id = "court-context-odds-acquisition-failure"
-}
-
-resource "aws_cloudwatch_metric_alarm" "odds_budget_exhausted" {
-  alarm_name          = "court-context-odds-budget-exhausted"
-  alarm_description   = "odds-pre-game-snapshot recorded a date whose request budget was exhausted. Raw rows from that attempt may exist. Current odds and movement are not replaced from this failed result. Check during the slate. Read odds_acquisition budgetExhausted. An OK state only means this signal went quiet."
-  namespace           = local.ingestion_metric_ns
-  metric_name         = "OddsBudgetExhausted"
-  statistic           = "Sum"
-  period              = 300
-  evaluation_periods  = 1
-  datapoints_to_alarm = 1
-  threshold           = 1
-  comparison_operator = "GreaterThanOrEqualToThreshold"
-  treat_missing_data  = "notBreaching"
-  alarm_actions       = local.ingestion_alarm_actions
-}
-
-import {
-  to = aws_cloudwatch_metric_alarm.odds_budget_exhausted
-  id = "court-context-odds-budget-exhausted"
-}
-
-resource "aws_cloudwatch_metric_alarm" "odds_budget_unavailable" {
-  alarm_name          = "court-context-odds-budget-unavailable"
-  alarm_description   = "odds-pre-game-snapshot could not grant or record an odds request reservation. That attempt did not continue as a normal fetch. Check the shared rate-limit table and odds_acquisition status BUDGET_UNAVAILABLE. An OK state only means this signal went quiet."
-  namespace           = local.ingestion_metric_ns
-  metric_name         = "OddsBudgetUnavailable"
-  statistic           = "Sum"
-  period              = 300
-  evaluation_periods  = 1
-  datapoints_to_alarm = 1
-  threshold           = 1
-  comparison_operator = "GreaterThanOrEqualToThreshold"
-  treat_missing_data  = "notBreaching"
-  alarm_actions       = local.ingestion_alarm_actions
-}
-
-import {
-  to = aws_cloudwatch_metric_alarm.odds_budget_unavailable
-  id = "court-context-odds-budget-unavailable"
-}
-
-resource "aws_cloudwatch_metric_alarm" "odds_incomplete" {
-  alarm_name          = "court-context-odds-incomplete"
-  alarm_description   = "odds-pre-game-snapshot recorded repeated incomplete odds results. One incomplete snapshot stays below this alarm. An incomplete date does not replace current odds or movement. Check during the slate. Read odds_acquisition incomplete. An OK state does not by itself confirm that a later snapshot completed."
-  namespace           = local.ingestion_metric_ns
-  metric_name         = "OddsIncompleteSnapshot"
-  statistic           = "Sum"
-  period              = 900
-  evaluation_periods  = 3
-  datapoints_to_alarm = 2
-  threshold           = 2
-  comparison_operator = "GreaterThanOrEqualToThreshold"
-  treat_missing_data  = "notBreaching"
-  alarm_actions       = local.ingestion_alarm_actions
-}
-
-import {
-  to = aws_cloudwatch_metric_alarm.odds_incomplete
-  id = "court-context-odds-incomplete"
-}
-
-resource "aws_cloudwatch_metric_alarm" "odds_provider_429" {
-  alarm_name          = "court-context-odds-provider-429"
-  alarm_description   = "odds-pre-game-snapshot classified an odds date as rate limited. A 429 that the shared limiter retried successfully does not by itself raise this alarm. Check during the slate. Read odds_acquisition provider429. This is separate from court-context-bdl-provider-429. An OK state only means this signal went quiet."
-  namespace           = local.ingestion_metric_ns
-  metric_name         = "OddsProvider429"
-  statistic           = "Sum"
-  period              = 300
-  evaluation_periods  = 1
-  datapoints_to_alarm = 1
-  threshold           = 1
-  comparison_operator = "GreaterThanOrEqualToThreshold"
-  treat_missing_data  = "notBreaching"
-  alarm_actions       = local.ingestion_alarm_actions
-}
-
-import {
-  to = aws_cloudwatch_metric_alarm.odds_provider_429
-  id = "court-context-odds-provider-429"
 }
 
 resource "aws_cloudwatch_metric_alarm" "odds_scheduler_delivery_failure" {
@@ -186,9 +110,5 @@ import {
 
 # Rollback descriptions. These are the production strings this plan replaces.
 # odds_acquisition_failure: Odds acquisition logged a handled failure. SKIPPED, STALE, and NO_DUE_WORK do not match.
-# odds_budget_exhausted: Odds daily request budget refused a reservation.
-# odds_budget_unavailable: Odds budget storage could not grant or record a reservation.
-# odds_incomplete: Odds pagination stopped incomplete in 2 of 3 consecutive 15-minute windows.
-# odds_provider_429: Odds acquisition recorded a provider 429.
 # odds_scheduler_delivery_failure: GROUP-WIDE default Scheduler group, including the enabled scoreboard schedule. Sum of TargetErrorCount and InvocationDroppedCount, missing values filled as zero. Period 60 seconds. One delivery failure alarms.
 # odds_scheduler_dlq_depth: Visible messages on the odds Scheduler dead-letter queue. Period 60 seconds, maximum, one evaluation. A single message is a delivery failure.

@@ -30,7 +30,6 @@ describe('ingestion alert routing (Phase 1B.4)', () => {
 
   it('every BDL alarm notifies the topic; BBRef, shadow and low-coverage alarms do not', () => {
     const routed = [
-      'player_props_worker_failures',
       'injuries_snapshot_errors',
       'nightly_bdl_errors',
       'odds_pre_game_errors',

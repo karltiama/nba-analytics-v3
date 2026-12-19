@@ -15,10 +15,12 @@ locals {
     "court-context-odds-scheduler-delivery-failure",
     "court-context-odds-scheduler-dlq-depth",
     "nba-player-props-dlq-not-empty",
-    "court-context-historical-finalizer-database-failure",
-    "nba-props-control-retention-database-failure",
-    "nba-props-control-retention-archive-failure",
-    "nba-props-control-retention-manifest-mismatch",
+    "nba-props-control-retention-failed",
+    "court-context-storage-early-warning",
+    "court-context-nightly-missed-cycles",
+    "court-context-odds-missed-cycles",
+    "court-context-historical-finalizer-missed-cycles",
+    "court-context-injury-retention-missed-cycles",
   ]
 
   # P1 degraded / recoverable pipeline failures (short aggregation).
@@ -37,12 +39,7 @@ locals {
     "court-context-odds-run-failed",
     "court-context-scoreboard-run-failed",
     "court-context-game-status-sync-readiness-not-ready",
-    "court-context-odds-provider-429",
     "court-context-odds-acquisition-failure",
-    "court-context-odds-budget-exhausted",
-    "court-context-odds-budget-unavailable",
-    "court-context-odds-incomplete",
-    "nba-player-props-worker-failures",
     "nba-player-props-archive-failed",
     "nba-player-props-archive-gap",
     "nba-game-status-sync-errors",
@@ -53,9 +50,10 @@ locals {
     "nba-player-props-controller-errors",
     "nba-player-props-worker-errors",
     "court-context-historical-finalizer-errors",
+    "court-context-historical-finalizer-game-failed",
+    "nba-injury-retention-errors",
     "nba-acquisition-retention-errors",
     "nba-props-control-retention-errors",
-    "nba-props-control-retention-deadline",
   ]
 
   critical_alarm_arns = [for name in local.critical_alarm_names : "${local.notification_alarm_prefix}${name}"]
@@ -72,8 +70,8 @@ resource "aws_notifications_notification_configuration" "critical" {
 
   lifecycle {
     precondition {
-      condition     = length(local.critical_alarm_names) == 12 && length(local.warning_alarm_names) == 33 && length(distinct(concat(local.critical_alarm_names, local.warning_alarm_names))) == 45
-      error_message = "Critical and warning alarm lists must stay disjoint at 12 and 33 (P3 lock-refusal and mute low-coverage stay off this channel)."
+      condition     = length(local.critical_alarm_names) == 14 && length(local.warning_alarm_names) == 29 && length(distinct(concat(local.critical_alarm_names, local.warning_alarm_names))) == 43
+      error_message = "Critical and warning alarm lists must stay disjoint at 14 and 29 (P3 lock-refusal and mute low-coverage stay off this channel)."
     }
   }
 }

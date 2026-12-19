@@ -54,8 +54,8 @@ describe('observability severity consolidation (R6C.1)', () => {
     expect(rollout).toContain('"court-context-storage-capacity-critical"');
     expect(rollout).toContain('"court-context-scoreboard-missed-invocations"');
     expect(rollout).not.toContain('"nba-props-control-retention-lock-refusal"');
-    expect(rollout).toMatch(/length\(local\.critical_alarm_names\) == 12/);
-    expect(rollout).toMatch(/length\(local\.warning_alarm_names\) == 33/);
+    expect(rollout).toMatch(/length\(local\.critical_alarm_names\) == 14/);
+    expect(rollout).toMatch(/length\(local\.warning_alarm_names\) == 29/);
   });
 
   it('alarms on a missed nightly or finalizer day and a silent odds day, only while scheduled', () => {

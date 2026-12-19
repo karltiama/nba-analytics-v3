@@ -421,21 +421,6 @@ resource "aws_cloudwatch_metric_alarm" "historical_finalizer_missed_cycles" {
   }
 }
 
-resource "aws_cloudwatch_metric_alarm" "historical_finalizer_db_failure" {
-  alarm_name          = "court-context-historical-finalizer-database-failure"
-  alarm_description   = "historical-finalizer logged a staged database failure. Connectivity, auth, lock, candidate query, or cleanup failed. Check the finalizer database stage log. A later OK only means this signal went quiet."
-  namespace           = "CourtContext/HistoricalFinalizer"
-  metric_name         = "HistoricalFinalizerDatabaseFailure"
-  statistic           = "Sum"
-  period              = 300
-  evaluation_periods  = 1
-  threshold           = 1
-  comparison_operator = "GreaterThanOrEqualToThreshold"
-  treat_missing_data  = "notBreaching"
-  alarm_actions       = local.ingestion_alarm_actions
-  depends_on          = [aws_cloudwatch_log_metric_filter.historical_finalizer_db_failure]
-}
-
 # Per-game content failures (for example a game over the archive size caps) no
 # longer stop the run, so they no longer raise a Lambda error. Count them here.
 resource "aws_cloudwatch_log_metric_filter" "historical_finalizer_game_failed" {
