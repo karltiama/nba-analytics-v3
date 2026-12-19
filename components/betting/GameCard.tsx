@@ -7,9 +7,18 @@ import { scoreboardMatchupHref } from '@/lib/pregame-matchup/href';
 import { twoWayMarketDisplay } from '@/lib/betting/market-probability';
 import { TeamLogo } from '@/components/nba/TeamLogo';
 import { MarketProbability } from '@/components/betting/MarketProbability';
+import { PregameStoryBody, restNote } from '@/components/betting/PregameStory';
+import { RestNoteSkeleton } from '@/components/betting/skeletons';
 import { RESULT_UNAVAILABLE, type PresentedGame } from '@/lib/scoreboard/present';
 import type { StatLeader } from '@/lib/scoreboard/game-pulse';
-import type { CardInjuryLineStatus, CardInjuryTeam } from '@/lib/scoreboard/card-context/client';
+import type {
+  CardInjuryLineStatus,
+  CardInjuryPlayer,
+  CardInjuryTeam,
+  CardRestTeams,
+  CardStory,
+  CardTeamRest,
+} from '@/lib/scoreboard/card-context/client';
 
 interface TeamInfo {
   id: string;
@@ -87,11 +96,19 @@ export interface Game {
    */
   pregameContext?: {
     schedule: string | null;
+    /** Per-team rest for the middle column. Absent on older payloads: the schedule text shows instead. */
+    restTeams?: CardRestTeams | null;
     injuries: string | null;
     injuryStatus?: CardInjuryLineStatus | null;
     injuryTeams?: CardInjuryTeam[] | null;
     asOfLabel?: string | null;
+    /** The headline and its numbers. Present means the card leads with them. */
+    story?: CardStory;
   };
+  /** The story is loading, so the card holds its space instead of drawing the plain layout first. */
+  storyPending?: boolean;
+  /** Stored prices are still loading, so a missing line does not mean none are posted. */
+  oddsPending?: boolean;
 }
 
 interface GameCardProps {
@@ -277,33 +294,127 @@ function LeaderTile({
   );
 }
 
-function InjuryNames({ teams }: { teams: CardInjuryTeam[] }) {
-  const listed = teams.some((team) => team.players.length > 0);
-  if (!listed) return <>No key injuries listed</>;
+const INJURY_CHIP: Record<CardInjuryPlayer['status'], { label: string; className: string }> = {
+  Out: { label: 'Out', className: 'border-[#F5C2C0] bg-[#FDECEC] text-[#B42318]' },
+  Doubtful: { label: 'Doubtful', className: 'border-[#F9D3B4] bg-[#FFF1E6] text-[#B54708]' },
+  Q: { label: 'Q', className: 'border-[#F3D98B] bg-[#FFF8E1] text-[#8A5A00]' },
+};
+
+/** One team's injured players as status chips. Away aligns left, home aligns right. */
+function InjuryColumn({
+  team,
+  side,
+  status,
+}: {
+  team: CardInjuryTeam | null;
+  side: 'away' | 'home';
+  status: CardInjuryLineStatus;
+}) {
+  const align = side === 'away' ? 'items-start text-left' : 'items-end text-right';
   return (
-    <>
-      {teams.map((team, teamIndex) => (
-        <span key={`${team.abbr}-${teamIndex}`}>
-          {teamIndex > 0 ? ' · ' : null}
-          {`${team.abbr}: `}
-          {team.players.length === 0
-            ? 'no key injuries listed'
-            : team.players.map((player, playerIndex) => (
-                <span key={`${team.abbr}-${player.name}-${playerIndex}`}>
-                  {playerIndex > 0 ? ', ' : null}
-                  {player.status === 'Q' ? (
-                    <span className="font-semibold text-[#075B5C]" data-questionable="">
-                      {`${player.name} (Q)`}
-                    </span>
-                  ) : (
-                    `${player.name} (${player.status})`
-                  )}
-                </span>
-              ))}
-          {team.extra > 0 ? ` +${team.extra}` : null}
+    <div className={`flex min-w-0 flex-col gap-1 ${align}`} data-card-injuries={side}>
+      <span className="type-metadata">{team?.abbr ?? (side === 'away' ? 'Away' : 'Home')}</span>
+      {status === 'unavailable' || !team ? (
+        <span className="type-secondary" data-injuries-unavailable="">
+          No report yet
         </span>
-      ))}
-    </>
+      ) : team.players.length === 0 ? (
+        <span className="type-secondary font-medium text-[#1C8A4A]" data-full-strength="">
+          Full strength
+        </span>
+      ) : (
+        <>
+          {team.players.map((player, index) => {
+            const chip = INJURY_CHIP[player.status];
+            return (
+              <span
+                key={`${team.abbr}-${player.name}-${index}`}
+                className={`inline-flex max-w-full flex-wrap items-baseline gap-x-1 rounded-xl border py-0.5 ${player.name.length > 10 ? 'px-1' : 'px-1.5'} ${chip.className}`}
+                data-injury-status={player.status}
+                title={`${player.name} · ${chip.label}`}
+              >
+                <span className={`type-interactive min-w-0 break-words ${player.name.length > 10 ? 'tracking-tight' : ''}`}>
+                  {player.name}
+                </span>
+                <span className="type-badge shrink-0">{chip.label}</span>
+              </span>
+            );
+          })}
+          {team.extra > 0 ? (
+            <span className="type-metadata" data-injury-extra="">
+              +{team.extra} more
+            </span>
+          ) : null}
+        </>
+      )}
+    </div>
+  );
+}
+
+function RestValue({ rest }: { rest: CardTeamRest }) {
+  if (rest.kind === 'unavailable') return <span className="type-card-data text-cc-secondary">–</span>;
+  if (rest.kind === 'opener') return <span className="type-badge text-[#063F46]">Opener</span>;
+  return <span className="type-card-data text-[#063F46]">{rest.daysRest}</span>;
+}
+
+function RestFlag({ rest }: { rest: CardTeamRest }) {
+  if (rest.kind !== 'rest') return <span className="h-4" aria-hidden />;
+  if (rest.backToBack) {
+    return (
+      <span className="type-badge rounded bg-[#FDECEC] px-1 text-[#B42318]" data-rest-flag="b2b" title={rest.thirdInFour ? 'Back-to-back, 3rd game in 4 nights' : 'Second night of a back-to-back'}>
+        B2B
+      </span>
+    );
+  }
+  if (rest.thirdInFour) {
+    return (
+      <span className="type-badge rounded bg-[#FFF8E1] px-1 text-[#8A5A00]" data-rest-flag="3in4" title="3rd game in 4 nights">
+        3 in 4
+      </span>
+    );
+  }
+  return <span className="h-4" aria-hidden />;
+}
+
+/**
+ * Team entry for one injury column. A "none" report with no per-team rows still means full strength.
+ * Anything else without rows (unavailable, or an older text-only payload) shows no chips.
+ */
+function injuryTeamFor(
+  lines: NonNullable<Game['pregameContext']>,
+  index: 0 | 1,
+  abbr: string
+): CardInjuryTeam | null {
+  const team = lines.injuryTeams?.[index];
+  if (team) return team;
+  return lines.injuryStatus === 'none' ? { abbr, players: [], extra: 0 } : null;
+}
+
+/** Middle column: days of rest facing each other, away on the left. */
+function RestColumn({ rest, schedule }: { rest: CardRestTeams | null; schedule: string | null }) {
+  return (
+    <div className="flex flex-col items-center gap-1" data-card-schedule title={schedule ?? undefined}>
+      <span className="type-metadata whitespace-nowrap">Rest days</span>
+      {rest ? (
+        <>
+          <div className="flex items-start gap-3" aria-hidden>
+            <div className="flex flex-col items-center gap-0.5" data-rest-side="away">
+              <RestValue rest={rest.away} />
+              <RestFlag rest={rest.away} />
+            </div>
+            <div className="flex flex-col items-center gap-0.5" data-rest-side="home">
+              <RestValue rest={rest.home} />
+              <RestFlag rest={rest.home} />
+            </div>
+          </div>
+          {schedule ? <span className="sr-only">{schedule}</span> : null}
+        </>
+      ) : (
+        <span className="type-secondary max-w-[9rem] text-center text-[#063F46]" data-rest-text="">
+          {schedule}
+        </span>
+      )}
+    </div>
   );
 }
 
@@ -377,6 +488,19 @@ export function GameCard({
     scoreboardPresentation && contextKind === 'pregame' && game.pregameContext?.schedule && game.pregameContext.injuries
       ? game.pregameContext
       : null;
+  // Landing sample cards carry a fixed story, so they show the same story-first layout as the dashboard.
+  const sampleStory =
+    samplePreview && !scoreboardPresentation && !schedulePreview ? game.pregameContext?.story ?? null : null;
+  const story = sampleStory ?? (phase === 'pregame' ? pregameLines?.story ?? null : null);
+  const storyMode =
+    sampleStory != null || (phase === 'pregame' && !samplePreview && Boolean(story || game.storyPending));
+  const storyRest = story
+    ? restNote(
+        (sampleStory ? game.pregameContext?.restTeams : pregameLines?.restTeams) ?? null,
+        game.awayTeam.abbreviation,
+        game.homeTeam.abbreviation
+      )
+    : null;
   const contextText = pregameLines
     ? undefined
     : !scoreboardPresentation || !inPlay
@@ -409,8 +533,9 @@ export function GameCard({
 
   return (
     <div
-      className={`bg-white border border-[#DCE9EA] rounded-2xl shadow-sm overflow-hidden${scoreboardPresentation ? ' h-full' : ''}`}
+      className={`bg-white border border-[#DCE9EA] rounded-2xl shadow-sm overflow-hidden${scoreboardPresentation || storyMode ? ' h-full' : ''}${storyMode ? ' flex flex-col' : ''}`}
       data-game-id={game.id}
+      aria-busy={storyMode && !story ? true : undefined}
       data-presentation={presentation}
       data-betting={schedulePreview ? (showPreviewMarkets ? 'visible' : 'hidden') : inPlay ? 'hidden' : 'visible'}
       data-final={board ? (board.isFinal ? 'true' : 'false') : undefined}
@@ -487,6 +612,10 @@ export function GameCard({
             >
               {board.statusLabel}
             </span>
+          ) : storyMode ? (
+            <span className="type-secondary block min-h-5 whitespace-nowrap" data-rest-note title={pregameLines?.schedule ?? undefined}>
+              {story ? storyRest : <RestNoteSkeleton />}
+            </span>
           ) : scoreboardPresentation ? (
             <span className="type-secondary inline-flex items-center gap-0.5 whitespace-nowrap" data-season-label>
               {board ? `NBA · ${board.seasonLabel}` : 'NBA'}
@@ -509,6 +638,10 @@ export function GameCard({
         </div>
       </div>
 
+      {storyMode ? (
+        <PregameStoryBody game={game} story={story} market={marketDisplay} hasOdds={hasOdds} />
+      ) : (
+      <>
       {showScoreline && !scoreboardPresentation && (
         <div className="px-5 sm:px-6 pt-4">
           <div className="text-center py-3 rounded-xl bg-[#F8FBFA] border border-[#DCE9EA]">
@@ -630,34 +763,33 @@ export function GameCard({
             <span className="text-[#55ddb1]">{CONTEXT_HEADING[contextKind][1]}</span>
           </div>
           {pregameLines || (scoreboardPresentation && contextKind === 'pregame' && !contextText) ? (
-            <div className="mt-1 grid grid-rows-[20px_40px_16px]" data-card-context-body>
+            <div className="mt-2 min-h-[96px]" data-card-context-body>
               {pregameLines ? (
                 <>
-                  <p className="type-secondary truncate text-center text-[#063F46]" data-card-schedule title={pregameLines.schedule ?? undefined}>
-                    {pregameLines.schedule}
+                  <div className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-start gap-1.5" data-card-context-columns>
+                    <InjuryColumn
+                      side="away"
+                      status={pregameLines.injuryStatus ?? 'unavailable'}
+                      team={injuryTeamFor(pregameLines, 0, game.awayTeam.abbreviation)}
+                    />
+                    <RestColumn rest={pregameLines.restTeams ?? null} schedule={pregameLines.schedule} />
+                    <InjuryColumn
+                      side="home"
+                      status={pregameLines.injuryStatus ?? 'unavailable'}
+                      team={injuryTeamFor(pregameLines, 1, game.homeTeam.abbreviation)}
+                    />
+                  </div>
+                  {pregameLines.injuryStatus === 'listed' && !pregameLines.injuryTeams?.length && pregameLines.injuries ? (
+                    <p className="type-secondary mt-1 line-clamp-2 text-center text-[#063F46]" data-card-injuries-text>
+                      {pregameLines.injuries}
+                    </p>
+                  ) : null}
+                  <p className="type-metadata mt-1 text-center" data-card-as-of>
+                    {pregameLines.injuryStatus === 'listed' || pregameLines.injuryStatus === 'none' ? (pregameLines.asOfLabel ?? '') : ''}
                   </p>
-                  {pregameLines.injuryStatus === 'listed' || pregameLines.injuryStatus === 'none' ? (
-                    <>
-                      <p className="type-secondary line-clamp-2 text-center text-[#063F46]" data-card-injuries>
-                        {pregameLines.injuryTeams && pregameLines.injuryTeams.length > 0 ? (
-                          <InjuryNames teams={pregameLines.injuryTeams} />
-                        ) : (
-                          pregameLines.injuries
-                        )}
-                      </p>
-                      <p className="type-metadata text-center text-[#063F46]" data-card-as-of>
-                        {pregameLines.asOfLabel ?? ''}
-                      </p>
-                    </>
-                  ) : (
-                    <>
-                      <p className="type-secondary line-clamp-2 text-center text-[#063F46]" data-card-injuries />
-                      <p className="type-metadata text-center text-[#063F46]" data-card-as-of />
-                    </>
-                  )}
                 </>
               ) : (
-                <p className="type-secondary row-span-3 text-center text-[#063F46]" data-context-unavailable>
+                <p className="type-secondary flex min-h-[96px] items-center justify-center text-center text-[#063F46]" data-context-unavailable>
                   {contextFallback}
                 </p>
               )}
@@ -737,7 +869,16 @@ export function GameCard({
         </p>
       ) : null}
 
-      <div className="px-5 sm:px-6 pb-5 flex flex-col sm:flex-row gap-2.5">
+      </>
+      )}
+
+      <div
+        className={
+          storyMode
+            ? 'mt-auto grid grid-cols-2 gap-2 px-4 pb-4 pt-4 sm:px-5'
+            : 'px-5 sm:px-6 pb-5 flex flex-col sm:flex-row gap-2.5'
+        }
+      >
         {!scoreboardPresentation ? (
           <>
         <Link

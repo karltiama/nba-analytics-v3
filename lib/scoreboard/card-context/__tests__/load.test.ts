@@ -1,13 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import type { StoredScoreboardGame } from '@/lib/scoreboard/contract';
 import {
-  BASELINE_LOGS_SQL,
+  CURRENT_LOGS_SQL,
   priorBaselineParams,
   INJURY_FEED_SQL,
   INJURY_ROWS_SQL,
   loadCardContext,
   MATCH_GAMES_SQL,
   PRIOR_GAMES_SQL,
+  PRIOR_LOGS_SQL,
 } from '@/lib/scoreboard/card-context/load';
 
 const ENV = { INJURY_SERVING_ENABLED: '1' };
@@ -52,10 +53,10 @@ function game(over: Partial<StoredScoreboardGame> = {}): StoredScoreboardGame {
 
 describe('card context loader', () => {
   it('keeps every analytics read parameterized', () => {
-    for (const sql of [MATCH_GAMES_SQL, PRIOR_GAMES_SQL, INJURY_ROWS_SQL, INJURY_FEED_SQL, BASELINE_LOGS_SQL]) {
+    for (const sql of [MATCH_GAMES_SQL, PRIOR_GAMES_SQL, INJURY_ROWS_SQL, INJURY_FEED_SQL, CURRENT_LOGS_SQL, PRIOR_LOGS_SQL]) {
       expect(sql).not.toMatch(/\$\{/);
     }
-    for (const sql of [MATCH_GAMES_SQL, PRIOR_GAMES_SQL, INJURY_ROWS_SQL, BASELINE_LOGS_SQL]) {
+    for (const sql of [MATCH_GAMES_SQL, PRIOR_GAMES_SQL, INJURY_ROWS_SQL, CURRENT_LOGS_SQL, PRIOR_LOGS_SQL]) {
       expect(sql).toMatch(/\$\d+/);
     }
     expect(MATCH_GAMES_SQL).toContain('g.home_team_id = s.home_team_id');
@@ -86,13 +87,8 @@ describe('card context loader', () => {
         ];
       }
       if (sql === INJURY_FEED_SQL) return [{ snapshot_at: '2026-11-02T21:00:00.000Z' }];
-      if (sql === BASELINE_LOGS_SQL) {
-        return [
-          { player_id: 'a', team_id: 'cle', season: '2025', season_phase: 'UNCLASSIFIED', minutes: '32', prior_regular: true },
-          { player_id: 'a', team_id: 'cle', season: '2025', season_phase: 'UNCLASSIFIED', minutes: '28', prior_regular: true },
-          { player_id: 'a', team_id: 'cle', season: '2025', season_phase: 'UNCLASSIFIED', minutes: '30', prior_regular: true },
-        ];
-      }
+      if (sql === CURRENT_LOGS_SQL) return [];
+      if (sql === PRIOR_LOGS_SQL) return ['32', '28', '30'].map((minutes) => ({ player_id: 'a', minutes }));
       throw new Error(`unexpected sql: ${sql}`);
     };
 
@@ -103,7 +99,7 @@ describe('card context loader', () => {
       env: ENV,
     });
 
-    expect(result['5001'].schedule).toEqual({
+    expect(result['5001'].schedule).toMatchObject({
       status: 'ready',
       text: 'CLE: rest unavailable · OKC on 2nd night of a back-to-back',
     });
@@ -138,7 +134,6 @@ describe('card context loader', () => {
         if (sql === MATCH_GAMES_SQL) return [];
         if (sql === INJURY_ROWS_SQL) return [];
         if (sql === INJURY_FEED_SQL) return [{ snapshot_at: null }];
-        if (sql === BASELINE_LOGS_SQL) return [];
         return [];
       },
       now: NOW,
@@ -147,42 +142,43 @@ describe('card context loader', () => {
     expect(emptyFeed['5001'].injuries.status).toBe('unavailable');
   });
 
-  it('takes the 2025–26 baseline from the date window, not season_phase', async () => {
-    let baselineParams: unknown[] | undefined;
-    const run = (logs: Record<string, unknown>[]) =>
-      loadCardContext({
+  describe('minutes baseline', () => {
+    const run = async (currentMinutes: string[], priorMinutes: string[]) => {
+      const params = new Map<string, unknown[] | undefined>();
+      const result = await loadCardContext({
         games: [game()],
-        query: async (sql: string, params?: unknown[]) => {
-          if (sql === MATCH_GAMES_SQL) return [];
+        query: async (sql: string, values?: unknown[]) => {
+          params.set(sql, values);
           if (sql === INJURY_ROWS_SQL) {
             return [{ player_id: 'd', team_id: 'cle', status: 'Out', snapshot_at: '2026-11-02T21:00:00.000Z', last_name: 'Duren', full_name: 'Jalen Duren' }];
           }
           if (sql === INJURY_FEED_SQL) return [{ snapshot_at: '2026-11-02T21:00:00.000Z' }];
-          if (sql === BASELINE_LOGS_SQL) {
-            baselineParams = params;
-            return logs;
+          if (sql === CURRENT_LOGS_SQL) {
+            return currentMinutes.map((minutes) => ({ player_id: 'd', team_id: 'cle', season: '2026', minutes, points: 1, before_date: true }));
           }
+          if (sql === PRIOR_LOGS_SQL) return priorMinutes.map((minutes) => ({ player_id: 'd', minutes }));
           return [];
         },
         now: NOW,
         env: ENV,
       });
+      return { text: result['5001'].injuries.text, params };
+    };
 
-    // Two current games (below the floor) and an unclassified 2025–26 regular season: shown.
-    const shown = await run([
-      { player_id: 'd', team_id: 'cle', season: '2026', season_phase: 'REGULAR', minutes: '28:02', prior_regular: false },
-      { player_id: 'd', team_id: 'cle', season: '2026', season_phase: 'REGULAR', minutes: '10:07', prior_regular: false },
-      { player_id: 'd', team_id: 'cle', season: '2025', season_phase: 'UNCLASSIFIED', minutes: '28', prior_regular: true },
-      { player_id: 'd', team_id: 'cle', season: '2025', season_phase: 'UNCLASSIFIED', minutes: '30', prior_regular: true },
-    ]);
-    expect(shown['5001'].injuries.text).toContain('CLE: Duren (Out)');
-    expect(baselineParams?.slice(2)).toEqual(priorBaselineParams());
-    expect(priorBaselineParams()).toEqual(['2025', '2025-10-21', '2026-04-14', '2025-12-16']);
+    it('uses 2025–26 under three current games, from the date window and not season_phase', async () => {
+      const { text, params } = await run(['28:02', '10:07'], ['28', '30']);
+      expect(text).toContain('CLE: Duren (Out)');
+      expect(params.get(PRIOR_LOGS_SQL)).toEqual([['d'], ...priorBaselineParams()]);
+      expect(priorBaselineParams()).toEqual(['2025', '2025-10-21', '2026-04-14', '2025-12-16']);
+      expect(PRIOR_LOGS_SQL).not.toContain('season_phase');
+      expect((await run([], [])).text).not.toContain('Duren');
+    });
 
-    // Playoff or Cup Final minutes outside the window do not count, whatever the phase label says.
-    const hidden = await run([
-      { player_id: 'd', team_id: 'cle', season: '2025', season_phase: 'REGULAR', minutes: '35', prior_regular: false },
-    ]);
-    expect(hidden['5001'].injuries.text).not.toContain('Duren');
+    it('does not read 2025–26 for a player with three current games, and a zero-minute game is not one', async () => {
+      const settled = await run(['28:02', '30', '25'], ['1']);
+      expect(settled.text).toContain('CLE: Duren (Out)');
+      expect(settled.params.has(PRIOR_LOGS_SQL)).toBe(false);
+      expect((await run(['28:02', '30', '0'], ['1'])).params.has(PRIOR_LOGS_SQL)).toBe(true);
+    });
   });
 });

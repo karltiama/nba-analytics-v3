@@ -14,6 +14,7 @@ import { getPlayerPropsForExplorer } from '@/lib/betting/props-explorer-serving'
 import { loadS3CurrentLegQuotes } from '@/lib/parlay/s3-current-quotes';
 import { loadCurrentQuickBuilds } from '@/lib/quick-builds/current-board';
 import { readCurrentBoard } from '@/lib/props/s3-current-board/read';
+import { loadLivePropQuotes, LivePropQuotesUnavailableError } from '@/lib/betting/live-props-quotes';
 import { resetVerifiedSnapshotCacheForTests } from '@/lib/props/s3-current-board/snapshot-cache';
 import { currentPropsSource } from '@/lib/props/s3-current-board/source';
 import { publishCurrentSnapshot, type PublishRequest } from '@/lambda/player-props-snapshot/src/f39b/publish';
@@ -72,6 +73,53 @@ describe('F39C current board adapter', () => {
 
   afterEach(() => {
     delete process.env.CURRENT_PROPS_SOURCE;
+  });
+
+  it('keeps the last pregame board readable after tip only for the follow-live card', async () => {
+    const store = new InMemoryPrototypeStore();
+    await publishGame(store, 502, 2, [
+      row(502, 10, '22.5', -115, -105),
+      row(502, 11, '8.5', -110, -110, 'FanDuel', 'rebounds'),
+      row(502, 12, '1.5', -120, 100, 'DraftKings', 'blocks'),
+    ]);
+    const midGame = new Date(Date.parse(TIP) + 90 * 60 * 1000);
+    // Bettable readers still see the board as expired.
+    expect(await readCurrentBoard({ store, gameId: '502', now: midGame.toISOString(), includeStale: true })).toMatchObject({ available: false, reason: 'expired' });
+    expect((await loadS3CurrentLegQuotes({
+      legs: [{ gameId: '502', playerId: '10', propType: 'points', side: 'over', line: 22.5 } as never],
+      vendors: [null],
+      bestBookEnabled: true,
+      now: midGame,
+      store,
+    })).quotesPerLeg.flat()).toEqual([]);
+
+    mockQuery.mockResolvedValueOnce([{ player_id: '10', full_name: 'Ten' }, { player_id: '11', full_name: 'Eleven' }]);
+    const quotes = await loadLivePropQuotes({ gameId: '502', now: midGame, env: { CURRENT_PROPS_SOURCE: 's3' }, store });
+    expect(quotes.map((q) => [q.playerId, q.playerName, q.propType, q.side, q.lineValue, q.oddsAmerican])).toEqual([
+      ['10', 'Ten', 'points', 'over', 22.5, -115],
+      ['10', 'Ten', 'points', 'under', 22.5, -105],
+      ['11', 'Eleven', 'rebounds', 'over', 8.5, -110],
+      ['11', 'Eleven', 'rebounds', 'under', 8.5, -110],
+    ]);
+
+    // No board for the game: an honest empty panel.
+    expect(await loadLivePropQuotes({ gameId: '599', now: midGame, env: { CURRENT_PROPS_SOURCE: 's3' }, store })).toEqual([]);
+    // A store that cannot be read must surface as unavailable, not as "no lines".
+    const broken = { get: async () => { throw new Error('AccessDenied'); } };
+    await expect(loadLivePropQuotes({ gameId: '502', now: midGame, env: { CURRENT_PROPS_SOURCE: 's3' }, store: broken }))
+      .rejects.toBeInstanceOf(LivePropQuotesUnavailableError);
+  });
+
+  it('opens the website S3 store when the live-props route passes none', async () => {
+    const opened: string[] = [];
+    vi.resetModules();
+    vi.doMock('@/lib/props/s3-current-board/website-store', () => ({
+      websiteCurrentBoardStore: () => ({ get: async (key: string) => { opened.push(key); return null; } }),
+    }));
+    const { loadLivePropQuotes: load } = await import('@/lib/betting/live-props-quotes');
+    expect(await load({ gameId: '503', now: NOW, env: { CURRENT_PROPS_SOURCE: 's3' } })).toEqual([]);
+    expect(opened.length).toBe(1);
+    vi.doUnmock('@/lib/props/s3-current-board/website-store');
   });
 
   it('reads a complete current snapshot and rejects a bad manifest, a stale pointer, and an expired pointer', async () => {
@@ -399,6 +447,55 @@ describe('F39C current board adapter', () => {
     const parlay = fs.readFileSync(path.join(process.cwd(), 'lib/parlay/s3-current-quotes.ts'), 'utf8');
     expect(quick).not.toContain('includePrevious');
     expect(parlay).not.toContain('includePrevious');
+  });
+
+  it('reads every slate game together and serves repeat requests without re-reading archives', async () => {
+    process.env.CURRENT_PROPS_SOURCE = 's3';
+    const store = new InMemoryPrototypeStore();
+    await publishGame(store, 501, 2, [row(501, 10, '22.5', -115, -105)]);
+    await publishGame(store, 501, 4, [row(501, 10, '22.5', -120, -100)], '2026-11-23T22:04:00.000Z');
+    await publishGame(store, 502, 3, [row(502, 20, '8.5', -110, -110)]);
+    await publishGame(store, 502, 5, [row(502, 20, '8.5', -105, -115)], '2026-11-23T22:04:00.000Z');
+    const gets: string[] = [];
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const original = store.get.bind(store);
+    store.get = async (key: string) => {
+      gets.push(key);
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      try {
+        await new Promise((resolve) => setTimeout(resolve, 1));
+        return await original(key);
+      } finally {
+        inFlight -= 1;
+      }
+    };
+    mockQuery.mockImplementation(async (sql: string) => {
+      if (/FROM analytics\.games/i.test(sql)) {
+        return [
+          { game_id: '501', start_time: TIP, away_abbr: 'BOS', home_abbr: 'NYK' },
+          { game_id: '502', start_time: TIP, away_abbr: 'LAL', home_abbr: 'DEN' },
+        ];
+      }
+      if (/player_props_current|player_prop_snapshots|player_prop_game_runs/i.test(sql)) throw new Error('postgres props read');
+      return [];
+    });
+    const request = { dateEt: GAME_DATE, todayEt: GAME_DATE, now: NOW, limit: 100, offset: 0, store };
+
+    gets.length = 0;
+    const first = await getPlayerPropsForExplorer(request);
+    expect(new Set(first.rows.map((item) => item.gameId))).toEqual(new Set(['501', '502']));
+    expect(first.rows.every((item) => item.movement != null)).toBe(true);
+    // Both games' chains (current and previous) overlap rather than running one after another.
+    expect(maxInFlight).toBeGreaterThanOrEqual(4);
+    expect(gets.filter((key) => key.endsWith('.json.gz'))).toHaveLength(4);
+
+    gets.length = 0;
+    const second = await getPlayerPropsForExplorer(request);
+    expect(second.rows).toEqual(first.rows);
+    // Pointers and manifests are re-read; verified current and previous archives come from the cache.
+    expect(gets.filter((key) => key.endsWith('.json.gz'))).toHaveLength(0);
   });
 
   it('leaves the PostgreSQL reader in place when the flag is unset and records no market writes', async () => {

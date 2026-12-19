@@ -822,6 +822,14 @@ describe('isolation: preseason observations cannot reach modeling tables', () =>
         expect(code, f).not.toMatch(/display\.scoreboard_/);
         continue;
       }
+      if (f === 'lib/scoreboard/card-context/story-load.ts') {
+        // The pregame story's facts. Read-only, and the same module limits as load.ts below.
+        expect(code, f).not.toMatch(/\b(INSERT|UPDATE|DELETE|MERGE)\b/i);
+        expect(code, f).toMatch(/FROM analytics\.game_odds_history/);
+        expect(code, f).not.toMatch(/display\.scoreboard_/);
+        expect(code, f).not.toMatch(/@\/lib\/(betting\/projection|wowy|backtesting|context-projection|context-center|players|analytics|postgame)/);
+        continue;
+      }
       if (f === 'lib/scoreboard/card-context/load.ts') {
         expect(code, f).not.toMatch(/\b(INSERT|UPDATE|DELETE|MERGE)\b/i);
         expect(code, f).toMatch(/FROM analytics\.games/);
@@ -915,6 +923,14 @@ describe('isolation: preseason observations cannot reach modeling tables', () =>
         expect.soft(src, f).not.toMatch(/@\/lib\/scoreboard\/(collector|lambda|normalize|planner)\b/);
         expect.soft(src, f).toMatch(/@\/lib\/scoreboard\/store/);
         expect.soft(src, f).toMatch(/@\/lib\/scoreboard\/card-context\/serve/);
+        continue;
+      }
+      if (f === 'app/tonight/TonightClient.tsx') {
+        // Public slate page: the same read-only client hooks as the dashboard, nothing server-side.
+        for (const imp of src.matchAll(/@\/lib\/scoreboard\/[A-Za-z0-9_\/-]+/g)) {
+          expect.soft(imp[0], f).toMatch(/^@\/lib\/scoreboard\/(use-scoreboard|use-scoreboard-context|slate-merge)$/);
+        }
+        expect.soft(src, f).not.toMatch(/display\.scoreboard_/);
         continue;
       }
       if (f === 'app/dashboard/page.tsx') {

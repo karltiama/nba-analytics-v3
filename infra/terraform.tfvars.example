@@ -230,7 +230,7 @@ boxscore_lambda_env = {
 # Pass the session-mode URL via TF_VAR_historical_finalizer_database_url (port 5432); do not commit it.
 # historical_finalizer_activation = true
 # historical_finalizer_execute_authorized = true
-# historical_finalizer_max_games = 1
+# historical_finalizer_max_games = 15
 # historical_finalizer_enabled_schedule = "08"
 # historical_finalizer_database_url = "postgresql://court_context_finalizer_read.<project>:...@...pooler.supabase.com:5432/postgres"
 

@@ -6,7 +6,6 @@ import Link from 'next/link';
 import {
   GameCard,
   AIInsightPanel,
-  BettingInsights,
   FilterBar,
   getTodayET,
   getDateLabel,
@@ -19,15 +18,16 @@ import {
 import { GettingStartedChecklist } from '@/components/onboarding/GettingStartedChecklist';
 import { BetFeed } from '@/components/feed/BetFeed';
 import { ExistingUserPrompt } from '@/components/onboarding/ProductTourDialog';
-import {
-  GameCardSkeleton,
-  BettingInsightsSkeleton,
-} from '@/components/betting/skeletons';
+import { GameCardSkeleton, SlateFreshnessSkeleton } from '@/components/betting/skeletons';
+import { LiveUpdatesBar, LiveUpdatesPanel, type LiveUpdatesStatus } from '@/components/betting/LiveUpdates';
+import { PUBLIC_FOUNDING_PRO_PURCHASE_CTA } from '@/components/betting/FoundingProUpgradeLink';
 import { filterSlateGames } from '@/lib/betting/slate-filters';
 import { parseSlateDate } from '@/lib/pregame-matchup/href';
 import { useScoreboard } from '@/lib/scoreboard/use-scoreboard';
 import { useScoreboardContext } from '@/lib/scoreboard/use-scoreboard-context';
+import { slateFreshnessLabel } from '@/lib/scoreboard/card-context/client';
 import { useStoredOdds } from '@/lib/dashboard/use-stored-odds';
+import { useLiveUpdates } from '@/lib/dashboard/use-live-updates';
 import { isInsightsUnauthorized, useBettingInsights } from '@/lib/betting/use-insights';
 import {
   todaysGamesCountLabel,
@@ -124,8 +124,21 @@ export default function BettingDashboard(props: PageProps) {
   const insightsQuery = useBettingInsights();
   const unauthorized = isInsightsUnauthorized(insightsQuery.error);
   const insights: Insight[] = insightsQuery.data?.insights ?? [];
-  const widgets = (insightsQuery.data?.widgets ?? []) as any[];
-  const loadingInsights = insightsQuery.isPending && !insightsQuery.data;
+
+  const liveUpdatesQuery = useLiveUpdates({ dateEt: selectedDate, enabled: true });
+  const liveUpdatesStatus: LiveUpdatesStatus = liveUpdatesQuery.data
+    ? 'ready'
+    : liveUpdatesQuery.isError
+      ? 'error'
+      : 'loading';
+  const scrollToGame = useCallback((gameId: string) => {
+    const card = document.getElementById(`game-${gameId}`);
+    if (!card) return;
+    const reduceMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    card.scrollIntoView({ behavior: reduceMotion ? 'auto' : 'smooth', block: 'start' });
+  }, []);
+  // Hide the locked briefing while Founding Pro cannot be bought; the column shows live updates instead.
+  const showAiPanel = !slateEntitlementRequired || PUBLIC_FOUNDING_PRO_PURCHASE_CTA;
 
   useEffect(() => {
     let cancelled = false;
@@ -320,7 +333,8 @@ export default function BettingDashboard(props: PageProps) {
   const contextQuery = useScoreboardContext(
     selectedDate,
     scoreboardAvailability === 'ready' ? scoreboard?.games : null,
-    !previewActive
+    !previewActive,
+    scoreboardAvailability === 'loading' && selectedDate >= todayEt
   );
   const cardContext = contextQuery.data ?? null;
 
@@ -343,11 +357,25 @@ export default function BettingDashboard(props: PageProps) {
 
   const previewList = previewActive && previewState === 'ready' ? previewGames ?? [] : slateGames;
   const listGames = previewList.map((game) => {
-    const withOdds = applyStoredOdds(game, storedOdds[game.id]);
-    if (previewActive || !cardContext) return withOdds;
+    const priced = applyStoredOdds(game, storedOdds[game.id]);
+    if (previewActive) return priced;
+    const withOdds = oddsQuery.isLoading ? { ...priced, oddsPending: true } : priced;
+    if (!cardContext) return contextQuery.isLoading ? { ...withOdds, storyPending: true } : withOdds;
     const ctx = cardContext[game.id];
     return ctx ? { ...withOdds, pregameContext: ctx } : withOdds;
   });
+
+  const slateFreshness =
+    !previewActive && cardContext && slateGames.some((game) => cardContext[game.id]?.story)
+      ? slateFreshnessLabel({
+          linesAt: Object.values(storedOdds).map((odds) => odds?.storedAt),
+          injuriesAt: Object.values(cardContext).map((context) => context.asOf),
+        })
+      : null;
+
+  const freshnessPending =
+    !previewActive &&
+    (scoreboardAvailability === 'loading' || (contextQuery.isLoading && applicablePregameIds.length > 0));
 
   const filteredGames = filterSlateGames({
     games: listGames,
@@ -427,12 +455,23 @@ export default function BettingDashboard(props: PageProps) {
             <UnauthorizedPanel onRetry={() => void insightsQuery.refetch()} />
           )}
 
+          <div className="xl:hidden">
+            <LiveUpdatesBar status={liveUpdatesStatus} data={liveUpdatesQuery.data} onSelectGame={scrollToGame} />
+          </div>
+
           <TrendingPlayerStrip />
 
           <section>
-            <div className="flex items-center justify-between mb-4">
+            <div className="flex items-center justify-between gap-3 mb-4">
               <div>
                 <h2 className="type-section-heading text-[#063f46]">{gamesSectionTitle}</h2>
+                {slateFreshness ? (
+                  <p className="type-secondary" data-slate-freshness>
+                    {slateFreshness}
+                  </p>
+                ) : freshnessPending ? (
+                  <SlateFreshnessSkeleton />
+                ) : null}
                 {previewActive ? (
                   <p className="type-body text-cc-secondary mt-1" data-opening-night-date>
                     {OPENING_NIGHT_DATE_LABEL}
@@ -528,7 +567,12 @@ export default function BettingDashboard(props: PageProps) {
             ) : (
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
                 {sortedGames.map((game, index) => (
-                  <div key={game.id} className="slide-up h-full" style={{ animationDelay: `${index * 50}ms` }}>
+                  <div
+                    key={game.id}
+                    id={`game-${game.id}`}
+                    className="slide-up h-full scroll-mt-24"
+                    style={{ animationDelay: `${index * 50}ms` }}
+                  >
                     <GameCard game={game} researchDate={selectedDate} presentation="scoreboard" />
                   </div>
                 ))}
@@ -537,18 +581,10 @@ export default function BettingDashboard(props: PageProps) {
           </section>
 
           {previewActive ? null : <BetFeed date={selectedDate} />}
-
-          <section>
-            {loadingInsights ? (
-              <BettingInsightsSkeleton />
-            ) : widgets.length > 0 ? (
-              <BettingInsights widgets={widgets} />
-            ) : null}
-          </section>
         </div>
 
-        <aside className="w-full xl:w-80 shrink-0">
-          <div className="sticky top-16 pt-8 pb-6">
+        <aside className="w-full xl:w-[22rem] shrink-0 xl:pt-8 space-y-6 pb-6">
+          {showAiPanel ? (
             <AIInsightPanel
               insights={insights}
               slateSummary={slateSummary}
@@ -556,6 +592,14 @@ export default function BettingDashboard(props: PageProps) {
               slateSummaryHint={slateSummaryHint}
               slateEntitlementRequired={slateEntitlementRequired}
               briefingEligible={slateBriefingEligible}
+            />
+          ) : null}
+          <div className="hidden xl:block xl:sticky xl:top-16">
+            <LiveUpdatesPanel
+              status={liveUpdatesStatus}
+              data={liveUpdatesQuery.data}
+              gameCount={slateGames.length}
+              onSelectGame={scrollToGame}
             />
           </div>
         </aside>

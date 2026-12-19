@@ -25,13 +25,13 @@ variable "historical_finalizer_execute_authorized" {
 }
 
 variable "historical_finalizer_max_games" {
-  description = "Successful publications allowed per invocation. Controlled activation uses 1."
+  description = "Successful publications allowed per invocation. A full slate is up to 15 games; one daily pass should clear a night."
   type        = number
-  default     = 1
+  default     = 15
 
   validation {
-    condition     = var.historical_finalizer_max_games >= 1 && var.historical_finalizer_max_games <= 5
-    error_message = "historical_finalizer_max_games must be between 1 and 5."
+    condition     = var.historical_finalizer_max_games >= 1 && var.historical_finalizer_max_games <= 15
+    error_message = "historical_finalizer_max_games must be between 1 and 15."
   }
 }
 
@@ -210,8 +210,10 @@ resource "aws_lambda_function" "historical_finalizer" {
   role                           = aws_iam_role.historical_finalizer.arn
   handler                        = "historical-finalizer.handler"
   runtime                        = "nodejs22.x"
-  timeout                        = 60
-  memory_size                    = 512
+  # Dec 2026: one ~35k-row game takes ~5-9s at 512 MB. 15 games per pass needs
+  # minutes, not 60s; more memory also buys CPU for gzip and JSON parsing.
+  timeout                        = 600
+  memory_size                    = 1536
   source_code_hash               = data.archive_file.historical_finalizer.output_base64sha256
 
   environment {
@@ -432,4 +434,33 @@ resource "aws_cloudwatch_metric_alarm" "historical_finalizer_db_failure" {
   treat_missing_data  = "notBreaching"
   alarm_actions       = local.ingestion_alarm_actions
   depends_on          = [aws_cloudwatch_log_metric_filter.historical_finalizer_db_failure]
+}
+
+# Per-game content failures (for example a game over the archive size caps) no
+# longer stop the run, so they no longer raise a Lambda error. Count them here.
+resource "aws_cloudwatch_log_metric_filter" "historical_finalizer_game_failed" {
+  name           = "court-context-historical-finalizer-game-failed"
+  log_group_name = "/aws/lambda/${aws_lambda_function.historical_finalizer.function_name}"
+  pattern        = "{ $.event = \"historical_finalizer_result\" && $.failed > 0 }"
+
+  metric_transformation {
+    name      = "HistoricalFinalizerGameFailed"
+    namespace = "CourtContext/HistoricalFinalizer"
+    value     = "$.failed"
+  }
+}
+
+resource "aws_cloudwatch_metric_alarm" "historical_finalizer_game_failed" {
+  alarm_name          = "court-context-historical-finalizer-game-failed"
+  alarm_description   = "historical-finalizer skipped at least one Final game it could not archive (reasons such as too_large or archive_corrupt are in the historical_finalizer_result log line). Other games in the run were still processed. That game has no past-date props until fixed. A later OK only means this signal went quiet."
+  namespace           = "CourtContext/HistoricalFinalizer"
+  metric_name         = "HistoricalFinalizerGameFailed"
+  statistic           = "Sum"
+  period              = 300
+  evaluation_periods  = 1
+  threshold           = 1
+  comparison_operator = "GreaterThanOrEqualToThreshold"
+  treat_missing_data  = "notBreaching"
+  alarm_actions       = local.ingestion_alarm_actions
+  depends_on          = [aws_cloudwatch_log_metric_filter.historical_finalizer_game_failed]
 }

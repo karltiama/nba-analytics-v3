@@ -105,7 +105,7 @@ function boardRow(row: PlayerPropArchiveRow): CurrentBoardRow {
   };
 }
 
-function parsePointer(body: Buffer): CurrentPointer | null {
+export function parsePointer(body: Buffer): CurrentPointer | null {
   try {
     const value = JSON.parse(body.toString('utf8')) as CurrentPointer;
     if (value.schemaVersion !== 1 || !value.archiveKey || !value.manifestKey) return null;
@@ -145,14 +145,17 @@ function previousSnapshotKey(gameId: string, key: string | null): string | null 
 async function loadPreviousSnapshot(
   store: CurrentBoardStore,
   gameId: string,
-  previousKey: string | null
+  previousKey: string | null,
+  cache: VerifiedSnapshotCache,
 ): Promise<{ observedAt: string; rows: CurrentBoardRow[] } | null> {
   const key = previousSnapshotKey(gameId, previousKey);
   if (!key) return null;
   try {
     const manifest = await readManifest(store, `${key}.publication.json`);
     if (!manifest || manifest.archiveKey !== key || manifest.gameId !== gameId) return null;
-    const snapshot = await loadVerifiedSnapshot(store, {
+    // Archived snapshots are immutable, so the verified envelope is shared through the same
+    // checksum-keyed cache as the current one. A miss still verifies the archive in full.
+    const { snapshot } = await cache.load(key, manifest.envelopeChecksum, () => loadVerifiedSnapshot(store, {
       schemaVersion: 1,
       gameId,
       archiveKey: key,
@@ -164,8 +167,8 @@ async function loadPreviousSnapshot(
       envelopeChecksum: manifest.envelopeChecksum,
       manifestChecksum: manifest.manifestChecksum,
       previousArchiveKey: null,
-    }, manifest, { fetchMs: 0, decompressMs: 0, verifyMs: 0, compressedBytes: 0, uncompressedBytes: 0 });
-    if (!snapshot || publicationEvidenceProblem(manifest, snapshot.envelope)) return null;
+    }, manifest, { fetchMs: 0, decompressMs: 0, verifyMs: 0, compressedBytes: 0, uncompressedBytes: 0 }));
+    if (!snapshot || snapshot.archiveKey !== key || snapshot.envelopeChecksum !== manifest.envelopeChecksum || publicationEvidenceProblem(manifest, snapshot.envelope)) return null;
     return {
       observedAt: manifest.observedAt,
       rows: snapshot.envelope.rows.map(boardRow),
@@ -295,6 +298,12 @@ export async function readCurrentBoard(args: {
   includeStale?: boolean;
   /** Explorer display only. Reads the one archive named by the current pointer. */
   includePrevious?: boolean;
+  /**
+   * Follow-live game card only. Keeps the last pregame board readable after tip
+   * as a reference line to grade the live box score against. Never for pricing,
+   * parlays or anything bettable: those must keep the expired result.
+   */
+  allowAfterTip?: boolean;
   cache?: VerifiedSnapshotCache;
   timing?: (timing: CurrentBoardReadTiming) => void;
 }): Promise<CurrentBoardResponse> {
@@ -349,11 +358,17 @@ export async function readCurrentBoard(args: {
   if (!Number.isFinite(nowMs) || !Number.isFinite(tipMs) || !Number.isFinite(observedMs)) {
     return finish(unavailable(args.gameId, 'unavailable'), null);
   }
-  if (nowMs >= tipMs) return finish(unavailable(args.gameId, 'expired'), null);
+  if (nowMs >= tipMs && args.allowAfterTip !== true) return finish(unavailable(args.gameId, 'expired'), null);
   const freshnessMs = args.freshnessMs ?? BASE_SCHEDULE_FRESHNESS_MS;
   const pastFreshness = nowMs - observedMs > freshnessMs;
   if (pastFreshness && args.includeStale !== true) return finish(unavailable(args.gameId, 'stale'), null);
   const boardFreshness: 'fresh' | 'stale' = pastFreshness ? 'stale' : 'fresh';
+  const cacheStore = args.cache ?? sharedVerifiedSnapshotCache();
+  // The previous archive depends only on the pointer, so it loads alongside the current one.
+  // loadPreviousSnapshot never rejects; a failure there yields null.
+  const previousLoad = args.includePrevious === true
+    ? loadPreviousSnapshot(args.store, args.gameId, pointer.previousArchiveKey, cacheStore)
+    : null;
 
   const manifestStarted = performance.now();
   let manifest: PublicationManifest | null;
@@ -370,7 +385,6 @@ export async function readCurrentBoard(args: {
   const agreedManifest = manifest;
 
   try {
-    const cacheStore = args.cache ?? sharedVerifiedSnapshotCache();
     const loaded = await cacheStore.load(pointer.archiveKey, pointer.envelopeChecksum, () => (
       loadVerifiedSnapshot(args.store, pointer, agreedManifest, phases)
     ));
@@ -385,7 +399,7 @@ export async function readCurrentBoard(args: {
     if (evidenceFailed || !snapshot) return finish(unavailable(args.gameId, 'unavailable'), null);
     const response = responseFrom(args.gameId, pointer, agreedManifest, snapshot.envelope, boardFreshness);
     if (args.includePrevious === true) {
-      response.previous = await loadPreviousSnapshot(args.store, args.gameId, pointer.previousArchiveKey);
+      response.previous = await previousLoad;
     }
     return finish(response, snapshot.decodedBytes);
   } catch {

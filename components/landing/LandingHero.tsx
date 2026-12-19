@@ -51,13 +51,21 @@ export function LandingHero() {
 
             <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1 sm:justify-start sm:pt-2">
               <LandingTrackedLink
-                href="/dashboard?onboard=1"
+                href="/tonight"
                 location="hero"
-                action="explore_court_context"
+                action="see_tonight"
                 className="group inline-flex h-12 w-auto items-center justify-center gap-2 rounded-lg bg-[#063f46] px-5 sm:px-6 text-white font-semibold transition-colors hover:bg-[#0a525c]"
               >
-                Explore Court Context
+                See tonight&apos;s games
                 <ArrowRight className="w-4 h-4 transition-transform group-hover:translate-x-0.5" />
+              </LandingTrackedLink>
+              <LandingTrackedLink
+                href="/signup?next=%2Fdashboard%3Fonboard%3D1"
+                location="hero"
+                action="sign_up"
+                className="inline-flex h-12 w-auto items-center justify-center rounded-lg border border-[#063f46]/25 bg-white/70 px-5 sm:px-6 font-semibold text-[#063f46] transition-colors hover:bg-white"
+              >
+                Create free account
               </LandingTrackedLink>
             </div>
           </div>

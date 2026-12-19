@@ -116,7 +116,7 @@ describe('updateSession', () => {
     delete process.env.NEXT_PUBLIC_SUPABASE_URL;
     delete process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
 
-    const response = await updateSession(makeRequest('/betting/props-explorer'));
+    const response = await updateSession(makeRequest('/betting/paper'));
     expect(response.status).toBe(307);
     const location = response.headers.get('location') ?? '';
     expect(location).toContain('/login');
@@ -138,11 +138,23 @@ describe('updateSession', () => {
     vi.stubEnv('NEXT_PUBLIC_SUPABASE_ANON_KEY', 'anon-key');
     getUser.mockResolvedValue({ data: { user: null } });
 
-    const response = await updateSession(makeRequest('/betting/props-explorer'));
+    const response = await updateSession(makeRequest('/betting/paper'));
     expect(response.status).toBe(307);
     const location = response.headers.get('location') ?? '';
     expect(location).toContain('/login');
     expect(location).not.toContain('error=auth_config');
+  });
+
+  it('lets guests open Props Explorer but still gates other betting pages', async () => {
+    vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', 'https://example.supabase.co');
+    vi.stubEnv('NEXT_PUBLIC_SUPABASE_ANON_KEY', 'anon-key');
+    getUser.mockResolvedValue({ data: { user: null } });
+
+    const explorer = await updateSession(makeRequest('/betting/props-explorer'));
+    expect(explorer.headers.get('location')).toBeNull();
+    const saved = await updateSession(makeRequest('/betting/saved'));
+    expect(saved.status).toBe(307);
+    expect(saved.headers.get('location') ?? '').toContain('notice=account_needed');
   });
 
   it('sends the old dashboard path to /dashboard and keeps the query', async () => {

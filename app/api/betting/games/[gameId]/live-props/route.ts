@@ -5,13 +5,8 @@ import { minutesDecimalSql } from '@/lib/players/minutes-sql';
 import { gamePhase } from '@/lib/scoreboard/game-pulse';
 import { formatPeriodClock } from '@/lib/scoreboard/present';
 import type { GameLifecycleState } from '@/lib/betting/normalize-game-status';
-import {
-  buildLivePropRows,
-  consensusLines,
-  LIVE_PROP_TYPES,
-  type LiveBoxLine,
-  type PropQuoteRow,
-} from '@/lib/betting/live-props';
+import { buildLivePropRows, consensusLines, type LiveBoxLine } from '@/lib/betting/live-props';
+import { loadLivePropQuotes } from '@/lib/betting/live-props-quotes';
 import type { LivePropsResponse } from '@/lib/betting/live-props-response';
 
 /** Recent played games used for a player's usual minutes. */
@@ -37,7 +32,8 @@ type GameRow = {
 /**
  * GET /api/betting/games/[gameId]/live-props
  *
- * Follow-live board: each player prop's pregame consensus line (analytics.player_props_current) against
+ * Follow-live board: each player prop's last pregame consensus line (S3 current board, or
+ * analytics.player_props_current when CURRENT_PROPS_SOURCE is not s3) against
  * his live box line (display.scoreboard_player_lines). No in-game odds exist; props stop at tip.
  */
 export async function GET(request: NextRequest, { params }: { params: Promise<{ gameId: string }> }) {
@@ -81,25 +77,8 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
       return NextResponse.json(body);
     }
 
-    const [quotes, box] = await Promise.all([
-      query<{
-        player_id: string;
-        player_name: string | null;
-        sportsbook: string;
-        prop_type: string;
-        line_value: string;
-        side: string;
-        odds_american: number | null;
-        odds_decimal: string | null;
-      }>(
-        `SELECT p.player_id::text AS player_id, p.player_name, p.sportsbook, p.prop_type,
-                p.line_value::text AS line_value, p.side, p.odds_american, p.odds_decimal::text AS odds_decimal
-         FROM analytics.player_props_current p
-         WHERE p.game_id::text = $1
-           AND lower(coalesce(p.market_type, '')) = 'over_under'
-           AND p.prop_type = ANY($2)`,
-        [gameId, LIVE_PROP_TYPES]
-      ),
+    const [quoteRows, box] = await Promise.all([
+      loadLivePropQuotes({ gameId, now: new Date() }),
       query<{
         player_id: string;
         team_id: string;
@@ -117,16 +96,6 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
       ),
     ]);
 
-    const quoteRows: PropQuoteRow[] = quotes.map((r) => ({
-      playerId: r.player_id,
-      playerName: r.player_name,
-      sportsbook: r.sportsbook,
-      propType: r.prop_type,
-      lineValue: Number(r.line_value),
-      side: r.side,
-      oddsAmerican: r.odds_american,
-      oddsDecimal: r.odds_decimal == null ? null : Number(r.odds_decimal),
-    }));
     const lines = consensusLines(quoteRows);
     const playerIds = [...new Set(lines.map((l) => l.playerId))];
 

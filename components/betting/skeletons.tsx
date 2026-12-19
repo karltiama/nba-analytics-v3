@@ -2,78 +2,136 @@
 
 import { Skeleton } from '@/components/ui/skeleton';
 
-/**
- * Game Card Skeleton
- */
-export function GameCardSkeleton() {
+/** One placeholder bar. Wrap it in a box with the real text's line height so nothing moves when text arrives. */
+function Bar({ className = '' }: { className?: string }) {
+  return <Skeleton className={`bg-[#E3EDED] motion-reduce:animate-none ${className}`} />;
+}
+
+/** A bar centred in a line of text of the given height class. */
+function Line({ height, className }: { height: 'h-4' | 'h-5' | 'h-6'; className: string }) {
   return (
-    <div className="bg-white border border-[#DCE9EA] rounded-2xl shadow-sm overflow-hidden">
-      {/* Header */}
-      <div className="px-5 sm:px-6 py-2 border-b border-[#DCE9EA]">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <Skeleton className="w-4 h-4 rounded bg-[#DCE9EA]" />
-            <Skeleton className="w-24 h-3.5 bg-[#E8F0F1]" />
-          </div>
-          <Skeleton className="w-12 h-4 rounded bg-[#E8F0F1]" />
-        </div>
-      </div>
+    <div className={`flex items-center ${height}`}>
+      <Bar className={className} />
+    </div>
+  );
+}
 
-      {/* Teams */}
-      <div className="px-5 sm:px-6 pt-5 pb-5">
-        <div className="flex items-start gap-3">
-          <div className="flex items-start gap-2.5 flex-1 min-w-0">
-            <Skeleton className="w-14 h-14 rounded-lg bg-[#E8F0F1] shrink-0" />
-            <div className="flex-1 space-y-1.5 pt-0.5">
-              <Skeleton className="w-20 h-4 bg-[#E8F0F1]" />
-              <Skeleton className="w-16 h-4 bg-[#E8F0F1]" />
-              <Skeleton className="w-12 h-3 bg-[#E8F0F1]" />
-            </div>
-          </div>
-          <Skeleton className="w-5 h-3 mt-4 bg-[#E8F0F1]" />
-          <div className="flex items-start gap-2.5 flex-1 min-w-0">
-            <Skeleton className="w-14 h-14 rounded-lg bg-[#E8F0F1] shrink-0" />
-            <div className="flex-1 space-y-1.5 pt-0.5">
-              <Skeleton className="w-16 h-4 bg-[#E8F0F1]" />
-              <Skeleton className="w-14 h-4 bg-[#E8F0F1]" />
-              <Skeleton className="w-12 h-3 bg-[#E8F0F1]" />
-            </div>
-          </div>
-        </div>
-      </div>
+/** The "Lines … · Injuries …" line under the Today's Games heading. */
+export function SlateFreshnessSkeleton() {
+  return <Line height="h-5" className="h-3 w-64" />;
+}
 
-      {/* 3-Column Odds Row */}
-      <div className="mx-5 sm:mx-6 mb-5 grid grid-cols-3 rounded-xl border border-[#DCE9EA] overflow-hidden bg-[#F8FBFA]">
-        {[0, 1, 2].map((i) => (
-          <div key={i} className={`px-2 py-3 text-center ${i < 2 ? 'border-r border-[#DCE9EA]' : ''}`}>
-            <Skeleton className="w-12 h-2.5 mx-auto mb-2 bg-[#E8F0F1]" />
-            <Skeleton className="w-16 h-4 mx-auto mb-1 bg-[#E8F0F1]" />
-            <Skeleton className="w-16 h-4 mx-auto bg-[#E8F0F1]" />
+export function RestNoteSkeleton() {
+  return <Line height="h-5" className="h-3 w-24" />;
+}
+
+export function LastFiveSkeleton() {
+  return <Line height="h-4" className="h-2.5 w-14" />;
+}
+
+/** Headline and two lines of detail. Sits inside the green story box. */
+export function StoryTextSkeleton() {
+  return (
+    <div data-story-skeleton>
+      <Line height="h-6" className="h-4 w-3/5 bg-[#CBE5DC]" />
+      <div className="mt-1">
+        <Line height="h-5" className="h-3 w-full bg-[#CBE5DC]" />
+        <Line height="h-5" className="h-3 w-3/4 bg-[#CBE5DC]" />
+      </div>
+    </div>
+  );
+}
+
+/** Spread, total and moneyline cells. Sits inside the three-column market grid. */
+export function MarketCellsSkeleton() {
+  return (
+    <>
+      {[0, 1, 2].map((i) => (
+        <div key={i} className="min-w-0 px-2 py-2 sm:px-2.5" data-market-skeleton>
+          <Line height="h-4" className="h-2.5 w-10" />
+          <Line height="h-5" className="h-3 w-4/5" />
+          <Line height="h-5" className="h-3 w-4/5" />
+        </div>
+      ))}
+    </>
+  );
+}
+
+/** Two rank rows, then who is out: the two sections under the prices. */
+export function StoryDetailsSkeleton() {
+  return (
+    <>
+      <div className="mx-4 mt-3.5 space-y-2 sm:mx-5">
+        <Line height="h-5" className="h-3 w-32" />
+        {[0, 1].map((i) => (
+          <div key={i}>
+            <div className="flex justify-between">
+              <Line height="h-5" className="h-3 w-24" />
+              <Line height="h-5" className="h-3 w-24" />
+            </div>
+            <div className="mt-1 grid grid-cols-2 gap-1">
+              <Bar className="h-1.5 rounded-full" />
+              <Bar className="h-1.5 rounded-full" />
+            </div>
           </div>
         ))}
       </div>
-
-      {/* Pace */}
-      {/* Matchup Context */}
-      <div className="mx-5 sm:mx-6 mb-3 rounded-xl bg-[#F8FBFA] border border-[#DCE9EA] px-3 py-2 space-y-1">
-        <Skeleton className="w-24 h-2 bg-[#E8F0F1]" />
-        <Skeleton className="w-full h-3 bg-[#E8F0F1]" />
-        <Skeleton className="w-4/5 h-3 bg-[#E8F0F1]" />
-      </div>
-
-      {/* Probability Bar */}
-      <div className="px-5 sm:px-6 pb-5">
-        <div className="flex items-center gap-2.5">
-          <Skeleton className="w-8 h-8 bg-[#E8F0F1] shrink-0" />
-          <Skeleton className="flex-1 h-2 rounded-full bg-[#E8F0F1]" />
-          <Skeleton className="w-8 h-8 bg-[#E8F0F1] shrink-0" />
+      <div className="mx-4 mt-3.5 min-h-28 sm:mx-5">
+        <div className="mb-1">
+          <Line height="h-5" className="h-3 w-44" />
+        </div>
+        <div className="grid grid-cols-2 gap-4">
+          {[0, 1].map((side) => (
+            <div key={side} className="space-y-1">
+              {[0, 1, 2].map((row) => (
+                <div key={row} className="flex h-5 items-center gap-1.5">
+                  <Bar className="h-5 w-8 shrink-0" />
+                  <Bar className="h-3 flex-1" />
+                  <Bar className="h-3 w-7 shrink-0" />
+                </div>
+              ))}
+            </div>
+          ))}
         </div>
       </div>
+    </>
+  );
+}
 
-      {/* Action Buttons */}
-      <div className="px-5 sm:px-6 pb-5 flex flex-col sm:flex-row gap-3">
-        <Skeleton className="sm:flex-[1.22] h-11 rounded-xl bg-[#DCE9EA]" />
-        <Skeleton className="sm:flex-1 h-11 rounded-xl bg-[#E8F0F1]" />
+/** A whole pregame card, shown before the slate itself has loaded. Same shape as PregameStoryBody. */
+export function GameCardSkeleton() {
+  return (
+    <div
+      className="flex h-full flex-col overflow-hidden rounded-2xl border border-[#DCE9EA] bg-white shadow-sm"
+      data-game-card-skeleton
+      aria-hidden
+    >
+      <div className="flex items-center justify-between gap-2 border-b border-[#DCE9EA] px-5 py-2 sm:px-6">
+        <Line height="h-5" className="h-3 w-32" />
+        <RestNoteSkeleton />
+      </div>
+      <div className="grid grid-cols-2 items-center gap-2 px-4 pb-2.5 pt-3 sm:px-5">
+        {[false, true].map((right) => (
+          <div key={String(right)} className={`flex items-center gap-2 ${right ? 'flex-row-reverse' : ''}`}>
+            <Bar className="h-12 w-12 shrink-0 rounded-lg" />
+            <div className={right ? 'flex flex-col items-end' : ''}>
+              <Line height="h-6" className="h-4 w-16" />
+              <Line height="h-5" className="h-3 w-10" />
+              <LastFiveSkeleton />
+            </div>
+          </div>
+        ))}
+      </div>
+      <div className="mx-4 min-h-[112px] rounded-xl bg-[#E8F6F1] px-3 py-2.5 sm:mx-5">
+        <StoryTextSkeleton />
+      </div>
+      <div className="mx-4 mt-3 grid grid-cols-[1fr_0.8fr_1.35fr] divide-x divide-[#DCE9EA] rounded-xl border border-[#DCE9EA] sm:mx-5">
+        <MarketCellsSkeleton />
+      </div>
+      <StoryDetailsSkeleton />
+      <div className="mt-auto grid grid-cols-2 gap-2 px-4 pb-4 pt-4 sm:px-5">
+        <Bar className="h-[46px] rounded-xl bg-[#CFE0E0]" />
+        <Bar className="h-[46px] rounded-xl" />
       </div>
     </div>
   );
@@ -136,25 +194,6 @@ export function PlayerCardSkeleton() {
 }
 
 /**
- * Insights Widget Skeleton
- */
-export function InsightWidgetSkeleton() {
-  return (
-    <div className="bg-white border border-[#DCE9EA] rounded-2xl shadow-sm p-4">
-      <div className="flex items-start justify-between mb-3">
-        <Skeleton className="w-10 h-10 rounded-xl" />
-        <Skeleton className="w-12 h-4" />
-      </div>
-      <div className="space-y-2">
-        <Skeleton className="w-20 h-3" />
-        <Skeleton className="w-16 h-7" />
-        <Skeleton className="w-full h-3" />
-      </div>
-    </div>
-  );
-}
-
-/**
  * AI Insight Panel Skeleton
  */
 export function AIInsightPanelSkeleton() {
@@ -196,52 +235,4 @@ export function AIInsightPanelSkeleton() {
     </div>
   );
 }
-
-/**
- * Betting Insights Section Skeleton
- */
-export function BettingInsightsSkeleton() {
-  return (
-    <div className="space-y-4">
-      <div className="flex items-center justify-between">
-        <Skeleton className="w-44 h-5" />
-        <Skeleton className="w-24 h-3" />
-      </div>
-      <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-3">
-        {[...Array(5)].map((_, i) => (
-          <InsightWidgetSkeleton key={i} />
-        ))}
-      </div>
-    </div>
-  );
-}
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 

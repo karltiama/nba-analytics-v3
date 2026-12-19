@@ -33,6 +33,11 @@ export function currentBoardCredentialProvider(
   return createProvider(CURRENT_BOARD_READ_ROLE_ARN);
 }
 
+/** Local `next dev` only. Every Vercel deployment and every production build is excluded. */
+export function isLocalDevelopment(env: { [name: string]: string | undefined }): boolean {
+  return env.NODE_ENV === 'development' && env.VERCEL === undefined;
+}
+
 export function openWebsiteCurrentBoardStore(args: {
   env?: { [name: string]: string | undefined };
   credentials?: CredentialProvider;
@@ -46,23 +51,42 @@ export function openWebsiteCurrentBoardStore(args: {
       client: args.client,
     });
   }
-  const credentials = args.credentials ?? currentBoardCredentialProvider(args.env ?? process.env);
-  if (!credentials) throw new Error('current_board_config_rejected');
+  const env = args.env ?? process.env;
+  const credentials = args.credentials ?? currentBoardCredentialProvider(env);
+  if (!credentials && !isLocalDevelopment(env)) throw new Error('current_board_config_rejected');
   return createAwsCurrentBoardStore({
     bucket: CURRENT_BOARD_BUCKET,
     region: CURRENT_BOARD_REGION,
     readOnly: true,
-    client: new S3Client({ region: CURRENT_BOARD_REGION, credentials }),
+    // Without explicit credentials (local development) the SDK uses the developer's own AWS login.
+    client: new S3Client({ region: CURRENT_BOARD_REGION, ...(credentials ? { credentials } : {}) }),
   });
+}
+
+let processStore: CurrentBoardStore | null = null;
+
+/**
+ * One store (and S3 client) per server process for the default production/dev configuration.
+ * A fresh client per request re-resolves credentials every time: on Vercel that is a new
+ * role session exchange, and locally it re-reads the developer's AWS login.
+ */
+function processWebsiteCurrentBoardStore(): CurrentBoardStore {
+  processStore ??= openWebsiteCurrentBoardStore({ env: process.env });
+  return processStore;
+}
+
+export function resetWebsiteCurrentBoardStoreForTests(): void {
+  processStore = null;
 }
 
 /** No store, and therefore no S3 client, unless the current-board flag is exactly "s3". */
 export function websiteCurrentBoardStore(
   env: { [name: string]: string | undefined } = process.env,
-  open: (args: { env: { [name: string]: string | undefined } }) => CurrentBoardStore = (args) =>
-    openWebsiteCurrentBoardStore({ env: args.env })
+  open?: (args: { env: { [name: string]: string | undefined } }) => CurrentBoardStore
 ): CurrentBoardStore | undefined {
   const source: CurrentPropsSource = currentPropsSource(env);
   if (source !== 's3') return undefined;
-  return open({ env });
+  if (open) return open({ env });
+  if (env === process.env) return processWebsiteCurrentBoardStore();
+  return openWebsiteCurrentBoardStore({ env });
 }

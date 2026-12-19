@@ -5,6 +5,7 @@ const LOGIN_ERRORS: Record<string, string> = {
 
 const LOGIN_NOTICES: Record<string, string> = {
   password_updated: 'Password updated. Sign in with your new password.',
+  account_needed: 'That part of Court Context needs a free account. Sign in, or create one and we will bring you right back.',
 };
 
 const FORGOT_ERRORS: Record<string, string> = {

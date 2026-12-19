@@ -79,8 +79,10 @@ export async function buildCurrentQuickBuildRequest(args: {
   const attempts: QuickBuildRequest['attempts'] = [];
   const observations: MarketObservationInput[] = [];
   let rawRows = 0;
-  for (const game of args.games) {
-    const board = await readCurrentBoard({ store, gameId: game.gameId, now: asOf });
+  // Read every game's board together; the limit checks below still run in slate order.
+  const boards = await Promise.all(args.games.map((game) => readCurrentBoard({ store, gameId: game.gameId, now: asOf })));
+  for (const [index, game] of args.games.entries()) {
+    const board = boards[index];
     if (!board.available || board.gameId !== game.gameId) continue;
     if (board.rows.length > QUICK_BUILD_MAX_RAW_ROWS_PER_BOARD) {
       limit(`raw board rows exceed ${QUICK_BUILD_MAX_RAW_ROWS_PER_BOARD}`);

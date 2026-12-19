@@ -216,3 +216,18 @@ describe('injury freshness and copy', () => {
     expect(priorNone.text).toBe('No key injuries listed · as of Nov 1, 4:00 PM ET');
   });
 });
+
+describe('a team with only cleared players', () => {
+  const out = player({ playerId: 'a', teamId: 'okc', lastName: 'Boozer' });
+
+  it('does not hide the other team\'s injuries', () => {
+    const result = line([player({ playerId: 'b', teamId: 'cle', status: 'Available' }), out]);
+    expect(result.status).toBe('listed');
+    expect(result.teams?.[0].players).toEqual([]);
+    expect(result.teams?.[1].players).toEqual([{ name: 'Boozer', status: 'Out' }]);
+  });
+
+  it('still needs a fresh report', () => {
+    expect(line([player({ playerId: 'b', teamId: 'cle', status: 'Available', snapshotAt: HOURS_37 }), out]).status).toBe('unavailable');
+  });
+});

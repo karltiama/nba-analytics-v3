@@ -17,7 +17,9 @@ import {
 import {
   assertProductionFinalizerEnv,
   executeHistoricalFinalizer,
+  FINALIZER_PUBLICATION_CAP,
   finalizerConnectionSupportsSessionLocks,
+  finalizerGameProblem,
   handler,
   parseFinalizerEvent,
   runHistoricalFinalizer,
@@ -420,6 +422,63 @@ describe('historical finalizer entry', () => {
       ['940501', 'complete', 'published'],
       ['940502', 'publication_cap', 'publication_cap'],
     ]);
+  });
+
+  it('records an oversized game as failed and still publishes the rest of the slate', async () => {
+    const big = await archivesFor('940601', '2026-12-16T00:30:00.000Z');
+    const ok = await archivesFor('940602', '2026-12-16T00:00:00.000Z');
+    const archives = new InMemoryArchiveStore();
+    for (const [key, value] of big.objects) archives.objects.set(key, value);
+    for (const [key, value] of ok.objects) archives.objects.set(key, value);
+    const objects = new MemoryPropsObjectStore();
+    const observationStore = {
+      putIfAbsent: async (key: string, body: Buffer, type: string) => {
+        if (key.includes('props-observations.v1/game=940601/')) {
+          throw new PropsArchiveError('too_large', 'logical archive exceeds the output cap');
+        }
+        return objects.putIfAbsent(key, body, type);
+      },
+      putPointer: objects.putPointer.bind(objects),
+      get: objects.get.bind(objects),
+    };
+    const run = await executeHistoricalFinalizer({
+      query: {
+        query: async (sql, params) => {
+          if (sql.includes('pg_try_advisory_lock')) return { rows: [{ locked: true }] };
+          if (sql.includes('pg_advisory_unlock')) return { rows: [] };
+          if (sql.includes('FROM analytics.games')) {
+            return { rows: [
+              { game_id: '940601', season: '2026', start_time: '2026-12-16T00:30:00.000Z', status: 'Final' },
+              { game_id: '940602', season: '2026', start_time: '2026-12-16T00:00:00.000Z', status: 'Final' },
+            ] };
+          }
+          const gameId = String(params?.[0]);
+          const tip = gameId === '940601' ? '2026-12-16T00:20:00.000Z' : '2026-12-15T23:50:00.000Z';
+          return { rows: [{ pull_run_id: '10', status: 'success', archive_status: 'archived', archive_key: `pull-${gameId}`, completed_at: tip, universe: 'closing' }] };
+        },
+      },
+      archiveStore: archives,
+      observationStore,
+      researchStore: objects,
+      maxGames: FINALIZER_PUBLICATION_CAP,
+      now: new Date('2026-12-16T12:00:00.000Z'),
+    });
+    expect(run.results.map((row) => [row.gameId, row.status, row.reason])).toEqual([
+      ['940601', 'failed', 'too_large'],
+      ['940602', 'complete', 'published'],
+    ]);
+    expect(run.processed).toBe(1);
+  });
+
+  it('classifies per-game content errors and leaves infrastructure errors to throw', () => {
+    expect(FINALIZER_PUBLICATION_CAP).toBe(15);
+    expect(finalizerGameProblem(new Error('observation count exceeds the archive cap'))).toBe('too_large');
+    expect(finalizerGameProblem(new PropsArchiveError('too_large', 'research artifact exceeds the object cap'))).toBe('too_large');
+    expect(finalizerGameProblem(new PropsArchiveError('corrupt', 'x'))).toBe('archive_corrupt');
+    expect(finalizerGameProblem(new Error('observation id is duplicated'))).toBe('invalid_observation');
+    expect(finalizerGameProblem(new PropsArchiveError('not_covered', 'read was denied'))).toBeNull();
+    expect(finalizerGameProblem(new PropsArchiveError('missing', 'x'))).toBeNull();
+    expect(finalizerGameProblem(new Error('socket hang up'))).toBeNull();
   });
 
   it('refuses a second concurrent finalizer when the advisory lock is held', async () => {

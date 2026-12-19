@@ -84,16 +84,16 @@ describe('GET /api/scoreboard/context', () => {
     query.mockResolvedValue({ rows: [] });
   });
 
-  it('returns 401 before reading the flag or the database', async () => {
+  it('serves logged-out visitors without asking for a session', async () => {
+    process.env.SCOREBOARD_CARD_CONTEXT_ENABLED = '1';
     requireBettingAuth.mockResolvedValue({
       ok: false,
       response: NextResponse.json({ error: 'Unauthorized' }, { status: 401 }),
     });
     const res = await GET(request('/api/scoreboard/context?date=2026-11-02'));
-    expect(res.status).toBe(401);
-    expect(await res.json()).toEqual({ error: 'Unauthorized' });
-    expect(loadGamesForDate).not.toHaveBeenCalled();
-    expect(query).not.toHaveBeenCalled();
+    expect(res.status).toBe(200);
+    expect(requireBettingAuth).not.toHaveBeenCalled();
+    expect(res.headers.get('Cache-Control')).toMatch(/^public, /);
   });
 
   it('returns 503 when the serving flag is missing or not 1', async () => {
@@ -122,7 +122,7 @@ describe('GET /api/scoreboard/context', () => {
     process.env.SCOREBOARD_CARD_CONTEXT_ENABLED = '1';
     const res = await GET(request('/api/scoreboard/context?date=2026-11-02'));
     expect(res.status).toBe(200);
-    expect(res.headers.get('Cache-Control')).toBe('private, max-age=60');
+    expect(res.headers.get('Cache-Control')).toBe('public, s-maxage=60, stale-while-revalidate=120');
     const body = await res.json();
     expect(body.schema_version).toBe('card-context.v1');
     expect(body.date).toBe('2026-11-02');

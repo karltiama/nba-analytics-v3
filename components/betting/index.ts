@@ -9,7 +9,6 @@ export type { PlayerData } from './PlayerCard';
 export { TrendSparkline } from './TrendSparkline';
 export { AIInsightPanel } from './AIInsightPanel';
 export type { Insight } from './AIInsightPanel';
-export { BettingInsights } from './BettingInsights';
 export { LineMovementChart } from './LineMovementChart';
 export { FilterBar } from './FilterBar';
 export type { SortOption } from './FilterBar';
@@ -22,8 +21,6 @@ export { UnauthorizedPanel } from './UnauthorizedPanel';
 export {
   GameCardSkeleton,
   PlayerCardSkeleton,
-  InsightWidgetSkeleton,
   AIInsightPanelSkeleton,
-  BettingInsightsSkeleton,
 } from './skeletons';
 

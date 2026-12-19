@@ -1,5 +1,5 @@
 import type { PlayerPropArchiveEnvelope } from '@/lambda/player-props-snapshot/src/player-prop-snapshot-archive';
-import { CURRENT_BOARD_CACHE_MAX_DECODED_BYTES } from './bounds';
+import { CURRENT_BOARD_CACHE_MAX_DECODED_BYTES, CURRENT_BOARD_CACHE_TOTAL_DECODED_BYTES } from './bounds';
 
 export type VerifiedSnapshot = {
   archiveKey: string;
@@ -24,6 +24,24 @@ function freezeDeep(value: unknown): void {
 }
 
 /**
+ * The retained copy drops each row's raw provider payload (raw_json). Board readers never use it,
+ * and it is most of a board's heap. The budget still counts the full decoded bytes, so it stays
+ * an upper bound on what is held.
+ */
+function retainedCopy(snapshot: VerifiedSnapshot): VerifiedSnapshot {
+  if (!Array.isArray(snapshot.envelope?.rows)) return structuredClone(snapshot);
+  return {
+    archiveKey: snapshot.archiveKey,
+    envelopeChecksum: snapshot.envelopeChecksum,
+    decodedBytes: snapshot.decodedBytes,
+    envelope: {
+      ...snapshot.envelope,
+      rows: snapshot.envelope.rows.map((row) => ({ ...row, raw_json: null })),
+    },
+  };
+}
+
+/**
  * Process-local LRU of fully verified envelopes.
  * The budget is the sum of decompressed JSON bytes, not cache age.
  * Insertion order is the eviction order. A read moves the entry to the end.
@@ -33,7 +51,14 @@ export class VerifiedSnapshotCache {
   private readonly pending = new Map<string, Promise<VerifiedSnapshot | null>>();
   private retainedBytes = 0;
 
-  constructor(private readonly maxDecodedBytes: number) {}
+  /**
+   * maxDecodedBytes is the total budget. maxEntryBytes (default: the total) is the largest
+   * single snapshot that may be retained; a larger one is served and not stored.
+   */
+  constructor(
+    private readonly maxDecodedBytes: number,
+    private readonly maxEntryBytes: number = maxDecodedBytes,
+  ) {}
 
   get retained(): number {
     return this.retainedBytes;
@@ -49,14 +74,14 @@ export class VerifiedSnapshotCache {
     if (!found) return null;
     this.entries.delete(key);
     this.entries.set(key, found);
-    const copy = structuredClone(found);
-    freezeDeep(copy);
-    return copy;
+    // Stored entries are deep-frozen, so callers share them without a per-read copy.
+    // Cloning a ~5 MB board on every hit cost ~200 ms of main-thread time per game.
+    return found;
   }
 
   remember(snapshot: VerifiedSnapshot): boolean {
     if (!Number.isFinite(snapshot.decodedBytes) || snapshot.decodedBytes < 0) return false;
-    if (snapshot.decodedBytes > this.maxDecodedBytes) return false;
+    if (snapshot.decodedBytes > this.maxDecodedBytes || snapshot.decodedBytes > this.maxEntryBytes) return false;
     const key = snapshotCacheKey(snapshot.archiveKey, snapshot.envelopeChecksum);
     const existing = this.entries.get(key);
     if (existing) {
@@ -70,7 +95,7 @@ export class VerifiedSnapshotCache {
       this.entries.delete(oldest);
       if (removed) this.retainedBytes -= removed.decodedBytes;
     }
-    const stored = structuredClone(snapshot);
+    const stored = retainedCopy(snapshot);
     freezeDeep(stored);
     this.entries.set(key, stored);
     this.retainedBytes += snapshot.decodedBytes;
@@ -111,9 +136,9 @@ export class VerifiedSnapshotCache {
     const loaded = await loader();
     if (!loaded) return null;
     if (!this.remember(loaded)) {
-      const copy = structuredClone(loaded);
-      freezeDeep(copy);
-      return copy;
+      // Not retained: the loader's object is not shared with anyone else, so freeze it in place.
+      freezeDeep(loaded);
+      return loaded;
     }
     return this.peek(loaded.archiveKey, loaded.envelopeChecksum);
   }
@@ -122,7 +147,7 @@ export class VerifiedSnapshotCache {
 let shared: VerifiedSnapshotCache | null = null;
 
 export function sharedVerifiedSnapshotCache(): VerifiedSnapshotCache {
-  shared ??= new VerifiedSnapshotCache(CURRENT_BOARD_CACHE_MAX_DECODED_BYTES);
+  shared ??= new VerifiedSnapshotCache(CURRENT_BOARD_CACHE_TOTAL_DECODED_BYTES, CURRENT_BOARD_CACHE_MAX_DECODED_BYTES);
   return shared;
 }
 

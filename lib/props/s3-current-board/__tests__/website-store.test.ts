@@ -108,6 +108,22 @@ describe('production website current-board reader', () => {
     expect(() => currentBoardCredentialProvider({ VERCEL: '1' })).toThrow('current_board_config_rejected');
   });
 
+  it('opens with the developer AWS login only in local development', async () => {
+    const store = openWebsiteCurrentBoardStore({ env: { NODE_ENV: 'development' } });
+    await expect(store.put(pointerKeyFor(fixturePointer()), Buffer.from('{}'), {}, { kind: 'if-none-match', etag: '*' }))
+      .rejects.toThrow(/read only/);
+    for (const env of [
+      {},
+      { NODE_ENV: 'production' },
+      { NODE_ENV: 'test' },
+      { NODE_ENV: 'development', VERCEL: '1', VERCEL_ENV: 'preview' },
+      { NODE_ENV: 'development', VERCEL: '1', VERCEL_ENV: 'development' },
+      { NODE_ENV: 'development', VERCEL: '0' },
+    ]) {
+      expect(() => openWebsiteCurrentBoardStore({ env })).toThrow('current_board_config_rejected');
+    }
+  });
+
   it('keeps the website role to GetObject on the current pointer, archive, and manifest', () => {
     const policy = readFileSync(path.join(process.cwd(), 'infra', 'vercel-current-board.tf'), 'utf8');
     expect(policy).toContain('oidc.vercel.com/karltiamas-projects');

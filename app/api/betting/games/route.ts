@@ -30,8 +30,9 @@ export const dynamic = 'force-dynamic';
  * GET /api/betting/games
  *
  * Fetches games for the betting dashboard
- * Auth required (private betting API). Public landing uses static demo cards
- * in `components/landing/FeaturedGames.tsx` — do not call this unauthenticated.
+ * Public for guests browsing Props Explorer (game picker). The body holds no user
+ * data. Guests never trigger the live BDL schedule refresh and get a short edge
+ * cache; signed-in responses are unchanged.
  * Query params:
  *   - date: YYYY-MM-DD (optional, defaults to today's games)
  *   - mode: 'today' | 'recent' (optional, defaults to 'today')
@@ -42,7 +43,7 @@ export const dynamic = 'force-dynamic';
  */
 export async function GET(request: NextRequest) {
   const gate = await requireBettingAuth(request);
-  if (!gate.ok) return gate.response;
+  const guest = !gate.ok;
 
   try {
     const searchParams = request.nextUrl.searchParams;
@@ -56,7 +57,7 @@ export async function GET(request: NextRequest) {
     const liveRefreshEnabled = isLiveBdlScheduleRefreshEnabled();
 
     async function maybeRefreshScheduleForEtDay(ymd: string) {
-      if (!liveRefreshEnabled || ymd !== todayEt) return;
+      if (guest || !liveRefreshEnabled || ymd !== todayEt) return;
       try {
         await refreshBdlScheduleForEtDateRange(ymd, ymd);
       } catch (e) {
@@ -175,6 +176,9 @@ export async function GET(request: NextRequest) {
       return new Date(String(a.startTime)).getTime() - new Date(String(b.startTime)).getTime();
     });
 
+    const headers: Record<string, string> = guest
+      ? { 'Cache-Control': 'public, s-maxage=60, stale-while-revalidate=120' }
+      : {};
     return NextResponse.json({
       games: enrichedGames,
       meta: {
@@ -185,7 +189,7 @@ export async function GET(request: NextRequest) {
         ingestionFrozen: isIngestionFrozen(),
         gamePicker,
       },
-    });
+    }, { headers });
   } catch (error: unknown) {
     console.error('Error fetching betting games:', error);
     const message = error instanceof Error ? error.message : 'Failed to fetch games';
