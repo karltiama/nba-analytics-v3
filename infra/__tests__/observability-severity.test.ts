@@ -49,13 +49,12 @@ describe('observability severity consolidation (R6C.1)', () => {
     expect(body).not.toMatch(/alarm_actions/);
   });
 
-  it('routes storage critical and scoreboard missed into User Notifications critical', () => {
-    const rollout = read('user-notifications-rollout.tf');
-    expect(rollout).toContain('"court-context-storage-capacity-critical"');
-    expect(rollout).toContain('"court-context-scoreboard-missed-invocations"');
-    expect(rollout).not.toContain('"nba-props-control-retention-lock-refusal"');
-    expect(rollout).toMatch(/length\(local\.critical_alarm_names\) == 14/);
-    expect(rollout).toMatch(/length\(local\.warning_alarm_names\) == 29/);
+  it('emails each alarm through SNS only, not a second notification system', () => {
+    const dir = path.resolve(__dirname, '..');
+    const all = fs.readdirSync(dir).filter((name) => name.endsWith('.tf')).map(read).join('\n');
+    expect(all).not.toMatch(/resource "aws_notifications_(event_rule|channel_association|notification_configuration)"/);
+    expect(block(read('storage-capacity-alarms.tf'), 'aws_cloudwatch_metric_alarm', 'storage_capacity_critical'))
+      .toMatch(/alarm_actions\s*=\s*local\.ingestion_alarm_actions/);
   });
 
   it('alarms on a missed nightly or finalizer day and a silent odds day, only while scheduled', () => {

@@ -43,13 +43,4 @@ describe('alarm consolidation', () => {
     expect(block('aws_cloudwatch_metric_alarm', 'storage_early_warning'))
       .toMatch(/alarm_actions\s*=\s*local\.ingestion_alarm_actions/);
   });
-
-  it('the notification lists name only alarms that exist', () => {
-    const names = [...tf.matchAll(/(?:critical|warning)_alarm_names = \[([\s\S]*?)\]/g)]
-      .flatMap((match) => [...match[1].matchAll(/"([^"]+)"/g)].map((m) => m[1]));
-    const defined = [...tf.matchAll(/alarm_name\s*=\s*"([^"]+)"/g)].map((m) => m[1]);
-    const patterns = defined.map((name) => new RegExp(`^${name.replace(/\$\{[^}]+\}/g, '.+')}$`));
-    expect(names.length).toBeGreaterThan(0);
-    for (const name of names) expect(patterns.some((p) => p.test(name)), name).toBe(true);
-  });
 });
