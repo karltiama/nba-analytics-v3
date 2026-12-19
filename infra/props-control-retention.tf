@@ -420,54 +420,6 @@ resource "aws_cloudwatch_metric_alarm" "props_control_retention_errors" {
   alarm_actions       = local.ingestion_alarm_actions
 }
 
-resource "aws_cloudwatch_metric_alarm" "props_control_retention_archive_failure" {
-  count               = var.props_control_retention_package_ready ? 1 : 0
-  alarm_name          = "nba-props-control-retention-archive-failure"
-  alarm_description   = "Props control retention failed pull-archive verification or cold metadata create-before-delete. No database expiration should have occurred for that batch. Check outcome archive_verification_failed or cold_archive_failed."
-  namespace           = "CourtContext/PropsControlRetention"
-  metric_name         = "PropsControlRetentionArchiveFailure"
-  statistic           = "Sum"
-  period              = 900
-  evaluation_periods  = 1
-  threshold           = 1
-  comparison_operator = "GreaterThanOrEqualToThreshold"
-  treat_missing_data  = "notBreaching"
-  alarm_actions       = local.ingestion_alarm_actions
-  depends_on          = [aws_cloudwatch_log_metric_filter.props_control_retention_archive_failure]
-}
-
-resource "aws_cloudwatch_metric_alarm" "props_control_retention_db_failure" {
-  count               = var.props_control_retention_package_ready ? 1 : 0
-  alarm_name          = "nba-props-control-retention-database-failure"
-  alarm_description   = "Props control retention logged database_failure. Restricted executor, advisory lock, or expire path failed. Cold archives are preserved; do not delete them during rollback."
-  namespace           = "CourtContext/PropsControlRetention"
-  metric_name         = "PropsControlRetentionDatabaseFailure"
-  statistic           = "Sum"
-  period              = 900
-  evaluation_periods  = 1
-  threshold           = 1
-  comparison_operator = "GreaterThanOrEqualToThreshold"
-  treat_missing_data  = "notBreaching"
-  alarm_actions       = local.ingestion_alarm_actions
-  depends_on          = [aws_cloudwatch_log_metric_filter.props_control_retention_db_failure]
-}
-
-resource "aws_cloudwatch_metric_alarm" "props_control_retention_manifest_mismatch" {
-  count               = var.props_control_retention_package_ready ? 1 : 0
-  alarm_name          = "nba-props-control-retention-manifest-mismatch"
-  alarm_description   = "Props control retention rejected a manifest mismatch, stale revalidation, or externally supplied deletion manifest. Check outcome manifest_mismatch, stale_manifest, or external_manifest_rejected."
-  namespace           = "CourtContext/PropsControlRetention"
-  metric_name         = "PropsControlRetentionManifestMismatch"
-  statistic           = "Sum"
-  period              = 900
-  evaluation_periods  = 1
-  threshold           = 1
-  comparison_operator = "GreaterThanOrEqualToThreshold"
-  treat_missing_data  = "notBreaching"
-  alarm_actions       = local.ingestion_alarm_actions
-  depends_on          = [aws_cloudwatch_log_metric_filter.props_control_retention_manifest_mismatch]
-}
-
 # P3 informational: normal lock refusal stays visible in CloudWatch /ops, not email.
 resource "aws_cloudwatch_metric_alarm" "props_control_retention_lock_refusal" {
   count               = var.props_control_retention_package_ready ? 1 : 0
@@ -484,12 +436,27 @@ resource "aws_cloudwatch_metric_alarm" "props_control_retention_lock_refusal" {
   depends_on          = [aws_cloudwatch_log_metric_filter.props_control_retention_lock_refusal]
 }
 
-resource "aws_cloudwatch_metric_alarm" "props_control_retention_deadline" {
+# One alarm for every handled failure. The handler returns these instead of raising, so the Errors
+# alarm does not see them. The per-outcome metrics above stay for diagnosis.
+resource "aws_cloudwatch_log_metric_filter" "props_control_retention_failed" {
+  count          = var.props_control_retention_package_ready ? 1 : 0
+  name           = "nba-props-control-retention-failed"
+  log_group_name = "/aws/lambda/${aws_lambda_function.props_control_retention[0].function_name}"
+  pattern        = "{ ($.event = \"props_control_retention_result\" || $.event = \"props_control_retention_failure\") && ($.outcome = \"archive_verification_failed\" || $.outcome = \"cold_archive_failed\" || $.outcome = \"database_failure\" || $.outcome = \"manifest_mismatch\" || $.outcome = \"stale_manifest\" || $.outcome = \"external_manifest_rejected\" || $.outcome = \"deadline_exhausted\") }"
+
+  metric_transformation {
+    name      = "PropsControlRetentionFailed"
+    namespace = "CourtContext/PropsControlRetention"
+    value     = "1"
+  }
+}
+
+resource "aws_cloudwatch_metric_alarm" "props_control_retention_failed" {
   count               = var.props_control_retention_package_ready ? 1 : 0
-  alarm_name          = "nba-props-control-retention-deadline"
-  alarm_description   = "Props control retention hit the soft 50s deadline before archive or expire completed. Cold archives may exist; database rows should remain. Check outcome deadline_exhausted."
+  alarm_name          = "nba-props-control-retention-failed"
+  alarm_description   = "Props control retention reported a handled failure. Check outcome in the props_control_retention_result log line. archive_verification_failed and cold_archive_failed: nothing should have been deleted. database_failure: the login, lock or expire step failed. manifest_mismatch, stale_manifest and external_manifest_rejected: the deletion list was refused. deadline_exhausted: the run hit its 50 second limit. Cold archives are preserved; do not delete them."
   namespace           = "CourtContext/PropsControlRetention"
-  metric_name         = "PropsControlRetentionDeadlineExhausted"
+  metric_name         = "PropsControlRetentionFailed"
   statistic           = "Sum"
   period              = 900
   evaluation_periods  = 1
@@ -497,7 +464,7 @@ resource "aws_cloudwatch_metric_alarm" "props_control_retention_deadline" {
   comparison_operator = "GreaterThanOrEqualToThreshold"
   treat_missing_data  = "notBreaching"
   alarm_actions       = local.ingestion_alarm_actions
-  depends_on          = [aws_cloudwatch_log_metric_filter.props_control_retention_deadline]
+  depends_on          = [aws_cloudwatch_log_metric_filter.props_control_retention_failed]
 }
 
 output "props_control_retention_function_name" {

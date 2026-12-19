@@ -92,11 +92,6 @@ output "player_props_schedule_name" {
   ) : null
 }
 
-output "player_props_worker_failures_alarm_name" {
-  description = "CloudWatch alarm name for worker failures."
-  value       = aws_cloudwatch_metric_alarm.player_props_worker_failures.alarm_name
-}
-
 output "player_props_controller_low_coverage_alarm_name" {
   description = "CloudWatch alarm name for low queued-game coverage."
   value       = aws_cloudwatch_metric_alarm.player_props_controller_low_coverage.alarm_name

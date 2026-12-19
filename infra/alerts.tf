@@ -284,6 +284,8 @@ resource "aws_cloudwatch_metric_alarm" "bdl_limiter_failure" {
 
 # The worker raises per failed game and SQS redelivers up to 4 times; 3 errors in 15 minutes is
 # sustained, a single retried failure is not.
+# GamesFailed has no alarm: every failed game also raises here, and a game that fails all 4 tries
+# lands in the dead-letter queue, which has its own alarm.
 resource "aws_cloudwatch_metric_alarm" "player_props_worker_errors" {
   alarm_name          = "nba-player-props-worker-errors"
   alarm_description   = "The player-props worker raised at least 3 errors in 15 minutes. One retried failure stays below this threshold. Check during the slate. Read the worker Lambda errors and the dead-letter queue. A later OK only means this signal went quiet."

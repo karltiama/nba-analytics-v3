@@ -1,21 +1,3 @@
-resource "aws_cloudwatch_metric_alarm" "player_props_worker_failures" {
-  alarm_name          = "nba-player-props-worker-failures"
-  alarm_description   = "A player-props worker batch reported at least one failed game. Those games were not stored. Check during the slate. Read GamesFailed for the worker batch. This is separate from the worker Lambda Errors alarm. A later OK only means this signal went quiet."
-  namespace           = "NBA/PlayerProps"
-  metric_name         = "GamesFailed"
-  statistic           = "Sum"
-  period              = 300
-  evaluation_periods  = 1
-  threshold           = 1
-  comparison_operator = "GreaterThanOrEqualToThreshold"
-  treat_missing_data  = "notBreaching"
-  alarm_actions       = local.ingestion_alarm_actions
-
-  dimensions = {
-    Component = "WorkerBatch"
-  }
-}
-
 resource "aws_cloudwatch_metric_alarm" "player_props_controller_low_coverage" {
   alarm_name          = "nba-player-props-controller-low-coverage"
   alarm_description   = "Alerts when a controller wave had eligible games and queued none. An empty eligible window does not emit GamesQueued, and missing data does not breach."
