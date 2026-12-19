@@ -128,7 +128,7 @@ Player props now run as **controller + per-game workers**:
    - `raw.player_prop_game_runs` transitions `started -> success/error`.
    - `analytics.player_props_current` has rows for active game IDs.
 4. Observe CloudWatch alarms:
-   - `nba-player-props-worker-failures`
+   - `nba-player-props-worker-errors`
    - `nba-player-props-controller-low-coverage`
    - `nba-nightly-bdl-updater-errors` / `nba-odds-pre-game-snapshot-errors` (`AWS/Lambda` Errors)
 5. Keep old schedule disabled after fanout has stable coverage for at least one slate.
