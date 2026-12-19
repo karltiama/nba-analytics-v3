@@ -415,7 +415,9 @@ resource "aws_cloudwatch_metric_alarm" "historical_finalizer_missed_cycles" {
   alarm_actions       = local.ingestion_alarm_actions
 
   dimensions = {
-    FunctionName = aws_lambda_function.historical_finalizer.function_name
+    # Plain name, not the function resource: a targeted apply of this alarm then
+    # does not pull in the Lambda and its package preconditions.
+    FunctionName = "court-context-historical-finalizer"
   }
 }
 

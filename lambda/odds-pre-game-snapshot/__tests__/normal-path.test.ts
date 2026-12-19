@@ -311,6 +311,17 @@ describe('provider failures do not retry inside the acquisition', () => {
     expect(calls).toEqual([]);
   });
 
+  it('runs at the 2-second interval with every other limit unchanged', async () => {
+    const { deps, calls } = harness({
+      pages: { '2026-10-20': [page([row(21717855)], null)], '2026-10-21': [page([], null)] },
+      env: { ...limiter, BDL_RATE_LIMIT_INTERVAL_MS: '2000' },
+    });
+    const result = await acquireOdds({}, deps);
+    expect(result.status).not.toBe('LIMITER_REFUSED');
+    expect(calls).toHaveLength(2);
+    expect(() => assertNormalLiveLimiter({ ...limiter, BDL_RATE_LIMIT_INTERVAL_MS: '2000', BDL_RATE_LIMIT_BURST: '5' })).toThrow(/BURST/);
+  });
+
   it('refuses a missing retry setting before any provider call', () => {
     expect(() => assertNormalLiveLimiter({ ...limiter, BDL_RATE_LIMIT_MAX_RETRIES: undefined })).toThrow(/MAX_RETRIES/);
   });
