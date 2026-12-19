@@ -30,6 +30,15 @@ Deletes are fail-closed. Destructive work requires **all** of:
 
 Missing or freeze-mode flags → skip / no deletes. Never treat missing `DATA_MODE` as live.
 
+## Daily injury backup and cleanup (`nba-injury-retention` Lambda)
+
+Backs up each finished Eastern day of `raw.player_injuries` to S3, then deletes days older than 7 days. Code: `lib/injuries/daily-retention.ts`. Infrastructure: `infra/injury-retention.tf` (off until `injury_retention_create = true`).
+
+- A day is deleted only after every row matches the S3 copy read back in the same run. A mismatch keeps the day, leaves the backup alone and fails the run.
+- Deleting also needs `INJURY_RETENTION_MODE=execute` and the four flags above. Without them the job only backs up.
+- The login `court_context_injury_retention` cannot delete directly. `raw.expire_player_injuries_day` refuses anything from the last 7 days or with a different row count.
+- It does not use the transition-coverage gate in `lib/prune/injury-coverage-gate.ts`, which reports gaps once old raw rows are gone. Missed history can be rebuilt from the S3 copy.
+
 ## Production freeze posture (current)
 
 Until intentionally thawed for in-season ops:

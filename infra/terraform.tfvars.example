@@ -243,4 +243,9 @@ boxscore_lambda_env = {
 # props_control_retention_execute_authorized = true
 # props_control_retention_manifest_sha256 = "<64-hex selection sha>"
 
+# Daily injury backup and cleanup. Pass the session-mode (5432) URL via TF_VAR_*; do not commit it.
+# injury_retention_create = true
+# injury_retention_mode   = "plan" # then "archive", then "execute"
+# injury_retention_database_url = "postgresql://court_context_injury_retention.<project>:...@...pooler.supabase.com:5432/postgres"
+
 
