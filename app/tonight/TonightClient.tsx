@@ -6,7 +6,7 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { GameCard, addDaysET, getTodayET, getDateLabel, type Game } from '@/components/betting';
 import { GameCardSkeleton } from '@/components/betting/skeletons';
-import { TonightStreaks } from '@/components/betting/TonightStreaks';
+import { TonightStreaks, TonightStreaksTeaser } from '@/components/betting/TonightStreaks';
 import { AppQueryProvider } from '@/lib/query/provider';
 import { parseSlateDate } from '@/lib/pregame-matchup/href';
 import { useScoreboard } from '@/lib/scoreboard/use-scoreboard';
@@ -78,6 +78,8 @@ function TonightSlate({ signedIn }: { signedIn: boolean }) {
   const next = addDaysET(date, 1);
   const canPrev = prev >= addDaysET(todayEt, -MAX_DAYS_FROM_TODAY);
   const canNext = next <= addDaysET(todayEt, MAX_DAYS_FROM_TODAY);
+  // Only today and tomorrow have posted lines.
+  const hasStreaks = date === todayEt || date === addDaysET(todayEt, 1);
   const dayLabel = getDateLabel(date);
   const heading = date === todayEt ? "Tonight's games" : `${dayLabel}'s games`;
   const signupHref = `/signup?next=${encodeURIComponent('/dashboard')}`;
@@ -122,6 +124,8 @@ function TonightSlate({ signedIn }: { signedIn: boolean }) {
         </span>
       </div>
 
+      {hasStreaks ? <TonightStreaksTeaser date={date} /> : null}
+
       {loading ? (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
           {[...Array(6)].map((_, i) => (
@@ -155,7 +159,7 @@ function TonightSlate({ signedIn }: { signedIn: boolean }) {
         </div>
       )}
 
-      {date === todayEt || date === addDaysET(todayEt, 1) ? <TonightStreaks date={date} /> : null}
+      {hasStreaks ? <TonightStreaks date={date} /> : null}
 
       {signedIn ? (
         <p className="mt-8 text-sm text-[#4a6366]">

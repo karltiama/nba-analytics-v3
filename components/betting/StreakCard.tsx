@@ -56,7 +56,7 @@ export function StreakCard({ streak, date }: { streak: PropStreak; date: string 
         <p className="type-secondary mt-2">{contextLine(streak)}</p>
       </div>
 
-      <div className="mt-auto flex flex-wrap items-end justify-between gap-x-3 gap-y-2 pt-4">
+      <div className="mt-auto flex flex-wrap items-center justify-between gap-x-3 gap-y-2 pt-4">
         <p className="type-secondary">
           Best over price{' '}
           <span className="font-semibold text-[#063f46]">{formatAmericanOdds(streak.best_price.odds)}</span>{' '}

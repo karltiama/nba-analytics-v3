@@ -114,7 +114,7 @@ function Streaks() {
 
       <div className="type-secondary mt-8 max-w-3xl space-y-2">
         <p>
-          Every game is measured against today&apos;s line, not the line posted that night. Sorted by how often the
+          Every game is measured against the line posted now, not the line posted that night. Sorted by how often the
           player cleared it all season, with one stat per player. Lines one book posts alone and overs priced shorter
           than −200 are left out, and so are players listed out or doubtful.
         </p>
