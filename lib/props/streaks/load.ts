@@ -157,9 +157,13 @@ export async function loadPropStreaks(input: {
 
   const season = text(boards[0].game.season);
   const teamIds = [...new Set(boards.flatMap(({ game }) => [text(game.home_team_id), text(game.away_team_id)]))].sort();
-  const playerIds = [...new Set(boards.flatMap(({ lines }) => lines.map((line) => line.playerId)))].sort();
+  // One read per game: a kept read stays small all season, and one game tipping off does not
+  // change what the other games asked for.
+  const logReads = boards.map(({ lines }) =>
+    (input.logsQuery ?? query)(STREAK_LOGS_SQL, [[...new Set(lines.map((line) => line.playerId))].sort(), season, date])
+  );
   const [logRows, boxRows, injuryRows] = await Promise.all([
-    (input.logsQuery ?? query)(STREAK_LOGS_SQL, [playerIds, season, date]),
+    Promise.all(logReads).then((reads) => reads.flat()),
     query(LATEST_BOX_SQL, [teamIds, season, date]),
     query(STREAK_INJURIES_SQL, [teamIds]),
   ]);

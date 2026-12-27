@@ -26,7 +26,10 @@ const query: Sql = async (text, params) => {
   return (await pool.query(text, params)).rows as Record<string, unknown>[];
 };
 
-/** A slate's season logs are the one large read here. They change when last night's box scores land. */
+/**
+ * A game's season logs are the one large read here. They change when last night's box scores land.
+ * The cache refuses values over 2 MB, which one game's players stay well under.
+ */
 const logsQuery: Sql = (text, params) =>
   unstable_cache(() => query(text, params), ['streak-logs', 'v1', JSON.stringify(params)], { revalidate: 1_800 })();
 
