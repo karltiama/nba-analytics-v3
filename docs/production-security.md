@@ -38,6 +38,7 @@ Backs up each finished Eastern day of `raw.player_injuries` to S3, then deletes 
 - Deleting also needs `INJURY_RETENTION_MODE=execute` and the four flags above. Without them the job only backs up.
 - The login `court_context_injury_retention` cannot delete directly. `raw.expire_player_injuries_day` refuses anything from the last 7 days or with a different row count.
 - It does not use the transition-coverage gate in `lib/prune/injury-coverage-gate.ts`, which reports gaps once old raw rows are gone. Missed history can be rebuilt from the S3 copy.
+- The same run also backs up and cleans `raw.odds_snapshots` (code: `lib/odds/daily-retention.ts`), keeping 14 days. It is off until `odds_retention_mode` is set and `db/schemas/MIGRATION_odds_retention.sql` has run. Deleting needs `odds_retention_mode = "execute"`, the same four flags and `injury_retention_mode = "execute"`. `raw.expire_odds_snapshots_day` refuses anything from the last 14 days. The odds step never touches `analytics.game_odds_*`, which serve line movement. Both tables share `lib/retention/daily-raw-retention.ts`.
 
 ## Production freeze posture (current)
 

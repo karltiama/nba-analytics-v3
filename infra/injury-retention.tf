@@ -24,6 +24,17 @@ variable "injury_retention_mode" {
   }
 }
 
+variable "odds_retention_mode" {
+  description = "Raw odds backup and cleanup in the same job: off, plan, archive or execute. Execute deletes verified days older than 14 days, and only while injury_retention_mode is execute. Needs db/schemas/MIGRATION_odds_retention.sql first."
+  type        = string
+  default     = "off"
+
+  validation {
+    condition     = contains(["off", "plan", "archive", "execute"], var.odds_retention_mode)
+    error_message = "odds_retention_mode must be off, plan, archive or execute."
+  }
+}
+
 variable "injury_retention_database_url" {
   description = "Session-mode (5432) pooler URL for court_context_injury_retention. Pass via TF_VAR_*; do not commit it."
   type        = string
@@ -35,6 +46,8 @@ locals {
   injury_retention_prefix = "${trimsuffix(var.nba_raw_prefix, "/")}/source=existing_ingestion/league=nba"
   injury_retention_days   = "arn:aws:s3:::${var.nba_data_bucket_name}/${local.injury_retention_prefix}/season=*/entity=raw_player_injuries/dt=*/data.jsonl"
   injury_retention_index  = "arn:aws:s3:::${var.nba_data_bucket_name}/${local.injury_retention_prefix}/season=*/entity=raw_player_injuries/_manifest.json"
+  odds_retention_days     = "arn:aws:s3:::${var.nba_data_bucket_name}/${local.injury_retention_prefix}/season=*/entity=raw_odds_snapshots/dt=*/data.jsonl"
+  odds_retention_index    = "arn:aws:s3:::${var.nba_data_bucket_name}/${local.injury_retention_prefix}/season=*/entity=raw_odds_snapshots/_manifest.json"
 }
 
 data "archive_file" "injury_retention" {
@@ -80,33 +93,36 @@ resource "aws_iam_role_policy" "injury_retention_objects" {
         Action   = ["s3:ListBucket"]
         Resource = "arn:aws:s3:::${var.nba_data_bucket_name}"
         Condition = {
-          StringLike = { "s3:prefix" = ["${local.injury_retention_prefix}/season=*/entity=raw_player_injuries/*"] }
+          StringLike = { "s3:prefix" = [
+            "${local.injury_retention_prefix}/season=*/entity=raw_player_injuries/*",
+            "${local.injury_retention_prefix}/season=*/entity=raw_odds_snapshots/*",
+          ] }
         }
       },
       {
         Sid      = "ReadInjuryBackups"
         Effect   = "Allow"
         Action   = ["s3:GetObject"]
-        Resource = [local.injury_retention_days, local.injury_retention_index]
+        Resource = [local.injury_retention_days, local.injury_retention_index, local.odds_retention_days, local.odds_retention_index]
       },
       {
         Sid       = "CreateOnlyInjuryDays"
         Effect    = "Allow"
         Action    = ["s3:PutObject"]
-        Resource  = local.injury_retention_days
+        Resource  = [local.injury_retention_days, local.odds_retention_days]
         Condition = { StringEquals = { "s3:if-none-match" = "*" } }
       },
       {
         Sid      = "UpdateInjuryManifest"
         Effect   = "Allow"
         Action   = ["s3:PutObject"]
-        Resource = local.injury_retention_index
+        Resource = [local.injury_retention_index, local.odds_retention_index]
       },
       {
         Sid      = "DenyInjuryBackupDeletion"
         Effect   = "Deny"
         Action   = ["s3:DeleteObject", "s3:DeleteObjectVersion"]
-        Resource = [local.injury_retention_days, local.injury_retention_index]
+        Resource = [local.injury_retention_days, local.injury_retention_index, local.odds_retention_days, local.odds_retention_index]
       }
     ]
   })
@@ -132,6 +148,7 @@ resource "aws_lambda_function" "injury_retention" {
   environment {
     variables = {
       INJURY_RETENTION_MODE         = var.injury_retention_mode
+      ODDS_RETENTION_MODE           = var.odds_retention_mode
       INJURY_RETENTION_DATABASE_URL = var.injury_retention_database_url
       NBA_DATA_BUCKET               = var.nba_data_bucket_name
       NBA_RAW_PREFIX                = var.nba_raw_prefix
