@@ -7,7 +7,7 @@ import { StreaksClient } from './StreaksClient';
 export const metadata: Metadata = {
   title: 'NBA prop streaks for upcoming games | Court Context',
   description:
-    'Players who cleared the line now posted in each of their last five games played or more, next to what the rest of their season says. No account needed.',
+    'Players who cleared the line now posted in five or more straight games played, next to what the rest of their season says. No account needed.',
 };
 
 /** Public, like /tonight: a visitor sees the finding before being asked for an account. */

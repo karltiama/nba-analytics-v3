@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { contextLine, explorerHref } from '../client';
 import { LATEST_BOX_SQL, STREAK_GAMES_SQL, STREAK_INJURIES_SQL, STREAK_LOGS_SQL, loadPropStreaks, type StreakLines } from '../load';
-import { mainMarketLines, measureStreak, rankStreaks, type MarketLine, type PropStreak, type StreakLog } from '../streaks';
+import { mainMarketLines, measureStreak, rankStreaks, sortStreaks, type MarketLine, type PropStreak, type StreakLog } from '../streaks';
 
 const DATE = '2026-12-27';
 const NOW = new Date('2026-12-27T18:00:00Z');
@@ -35,7 +35,7 @@ describe('measureStreak', () => {
   it('counts the whole run and keeps the earlier games apart', () => {
     const run = measureStreak(logs([30, 28, 26, 25, 27, 29, 20, 26, 18, 19, 22, 21, 20, 24]), 'points', 24.5);
     expect(run).toMatchObject({ streak: 6, season: { overs: 7, games: 14 }, earlier: { overs: 1, games: 8 }, verdict: 'new' });
-    expect(run?.recent.map((game) => game.value)).toEqual([30, 28, 26, 25, 27]);
+    expect(run?.recent.map((game) => game.value)).toEqual([30, 28, 26, 25, 27, 29, 20, 26, 18, 19]);
   });
   it('is not a streak when the last game missed, a push lands on the line, or only four games exist', () => {
     expect(measureStreak(logs([20, 30, 30, 30, 30, 30]), 'points', 24.5)).toBeNull();
@@ -51,9 +51,13 @@ describe('measureStreak', () => {
 describe('rankStreaks', () => {
   const make = (id: string, market: string, overs: number, games: number, streak = 5) =>
     ({ player_id: id, player: id, market, streak, season: { overs, games, average: 0 } }) as unknown as PropStreak;
-  it('puts a season-long record above a hot week and keeps one market per player', () => {
-    const ranked = rankStreaks([make('a', 'points', 9, 10, 9), make('b', 'points', 26, 28), make('b', 'assists', 15, 28), make('c', 'points', 8, 28)]);
-    expect(ranked.map((row) => `${row.player_id}:${row.market}`)).toEqual(['b:points', 'a:points', 'c:points']);
+  it('lists each player once for their longest run, longest first', () => {
+    const ranked = rankStreaks([make('a', 'points', 9, 10, 9), make('b', 'points', 26, 28), make('b', 'assists', 15, 28, 7), make('c', 'points', 8, 28)]);
+    expect(ranked.map((row) => `${row.player_id}:${row.market}`)).toEqual(['a:points', 'b:assists', 'c:points']);
+  });
+  it('can put a season-long record above a hot week', () => {
+    const sorted = sortStreaks([make('a', 'points', 9, 10, 9), make('b', 'points', 26, 28)], 'consistent');
+    expect(sorted.map((row) => row.player_id)).toEqual(['b', 'a']);
   });
 });
 

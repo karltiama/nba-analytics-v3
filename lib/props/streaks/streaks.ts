@@ -19,6 +19,8 @@ export const MAX_DAYS_SINCE_LAST_GAME = 14;
 /** Fewer earlier games than this cannot back up or question a run. */
 export const MIN_EARLIER_GAMES = 8;
 export const MAX_STREAKS = 40;
+/** Games shown on a card. A run can be longer. */
+export const RECENT_GAMES = 10;
 /** Extra minutes per game over the last five that count as a bigger role. */
 export const ROLE_MINUTES = 4;
 
@@ -93,7 +95,7 @@ export type PropStreak = {
   books: number;
   best_price: { odds: number; book: string };
   streak: number;
-  /** Newest first. */
+  /** Newest first, misses included, so a card can show where the run began. */
   recent: Array<{ date: string; opponent: string; home: boolean; value: number }>;
   season: { overs: number; games: number; average: number };
   /** The games before the run started. */
@@ -147,7 +149,7 @@ export function measureStreak(
   const priorMinutes = known.length - 5 >= MIN_EARLIER_GAMES ? mean(known.slice(5).map((log) => log.minutes)) : null;
   return {
     streak,
-    recent: known.slice(0, 5).map((log, index) => ({ date: log.date, opponent: log.opponent, home: log.home, value: values[index] })),
+    recent: known.slice(0, RECENT_GAMES).map((log, index) => ({ date: log.date, opponent: log.opponent, home: log.home, value: values[index] })),
     season: {
       overs: streak + earlier.overs,
       games: values.length,
@@ -161,19 +163,27 @@ export function measureStreak(
 
 /**
  * Season rate pulled toward one half by ten games, so 9 of 10 does not outrank 24 of 28, plus a little
- * for a longer run. The run alone is mostly luck, so it never decides the order.
+ * for a longer run.
  */
 export function streakScore(streak: Pick<PropStreak, 'season' | 'streak'>): number {
   return (streak.season.overs + 5) / (streak.season.games + 10) + 0.01 * Math.min(streak.streak, 10);
 }
 
-/** Best market per player, strongest first. */
-export function rankStreaks(streaks: PropStreak[]): PropStreak[] {
-  const sorted = [...streaks].sort(
-    (a, b) => streakScore(b) - streakScore(a) || b.streak - a.streak || a.player.localeCompare(b.player) || a.market.localeCompare(b.market)
+export type StreakSort = 'longest' | 'consistent';
+
+export function sortStreaks(streaks: PropStreak[], by: StreakSort): PropStreak[] {
+  const longest = (a: PropStreak, b: PropStreak) => b.streak - a.streak;
+  const consistent = (a: PropStreak, b: PropStreak) => streakScore(b) - streakScore(a);
+  const [first, second] = by === 'longest' ? [longest, consistent] : [consistent, longest];
+  return [...streaks].sort(
+    (a, b) => first(a, b) || second(a, b) || a.player.localeCompare(b.player) || a.market.localeCompare(b.market)
   );
+}
+
+/** Each player's longest run, longest first. */
+export function rankStreaks(streaks: PropStreak[]): PropStreak[] {
   const seen = new Set<string>();
-  return sorted
+  return sortStreaks(streaks, 'longest')
     .filter((streak) => !seen.has(streak.player_id) && Boolean(seen.add(streak.player_id)))
     .slice(0, MAX_STREAKS);
 }

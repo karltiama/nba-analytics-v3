@@ -38,10 +38,16 @@ export function StreakCard({ streak, date }: { streak: PropStreak; date: string 
         Over {streak.line} {market} in {streak.streak} straight
       </p>
 
-      <ol className="mt-3 grid grid-cols-5 gap-1.5" aria-label={`Last five games, ${market}, oldest first`}>
+      <ol className="mt-3 grid grid-cols-5 gap-1.5" aria-label={`Last ${recent.length} games played, ${market}, oldest first`}>
         {recent.map((game) => (
-          <li key={game.date} className="min-w-0 rounded-lg bg-[#55ddb1]/20 px-1 py-2 text-center">
-            <span className="block text-lg font-semibold leading-6 tabular-nums">{game.value}</span>
+          <li
+            key={game.date}
+            className={`min-w-0 rounded-lg px-1 py-1.5 text-center ${game.value > streak.line ? 'bg-[#55ddb1]/30' : 'bg-[#eef2f2]'}`}
+          >
+            <span className={`block text-lg leading-6 tabular-nums ${game.value > streak.line ? 'font-semibold' : 'text-[#4a6366]'}`}>
+              {game.value}
+              <span className="sr-only">{game.value > streak.line ? ', over' : ', not over'}</span>
+            </span>
             <span className="type-metadata block truncate">
               {game.home ? 'vs' : 'at'} {game.opponent}
             </span>

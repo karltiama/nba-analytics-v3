@@ -7,7 +7,7 @@ import { useQuery } from '@tanstack/react-query';
 import { addDaysET, getTodayET } from '@/components/betting';
 import { StreakCard, StreakCardSkeleton } from '@/components/betting/StreakCard';
 import { MARKET_LABEL, propStreaksQuery } from '@/lib/props/streaks/client';
-import { STREAK_MARKETS, type StreakMarket } from '@/lib/props/streaks/streaks';
+import { STREAK_MARKETS, sortStreaks, type StreakMarket, type StreakSort } from '@/lib/props/streaks/streaks';
 import { AppQueryProvider } from '@/lib/query/provider';
 
 export function StreaksClient() {
@@ -40,13 +40,14 @@ function Streaks() {
   const tomorrow = addDaysET(today, 1);
   const date = useSearchParams().get('date') === tomorrow ? tomorrow : today;
   const [market, setMarket] = useState<StreakMarket | 'all'>('all');
+  const [sort, setSort] = useState<StreakSort>('longest');
   const { data, isPending, isError } = useQuery(propStreaksQuery(date));
 
   const all = data?.streaks ?? [];
   const markets = STREAK_MARKETS.filter((key) => all.some((streak) => streak.market === key));
   // A refresh can drop the chosen market, so fall back to everything instead of an empty grid.
   const active = market !== 'all' && markets.includes(market) ? market : 'all';
-  const shown = active === 'all' ? all : all.filter((streak) => streak.market === active);
+  const shown = sortStreaks(active === 'all' ? all : all.filter((streak) => streak.market === active), sort);
 
   const empty = isError
     ? 'Streaks are unavailable right now.'
@@ -63,23 +64,38 @@ function Streaks() {
       <div className="mb-6 max-w-3xl sm:mb-8">
         <h1 className="font-display text-4xl font-extrabold uppercase tracking-tight sm:text-5xl">Prop streaks</h1>
         <p className="mt-3 text-base text-[#4a6366] sm:text-lg">
-          Players who cleared the line now posted in each of their last five games played or more, next to what the rest of
-          their season says about it.
+          Players who cleared the line now posted in five or more straight games played, next to what the rest of their
+          season says about it.
         </p>
       </div>
 
-      <div className="mb-3 flex gap-2" role="group" aria-label="Choose a day">
-        {[today, tomorrow].map((day) => (
-          <button
-            key={day}
-            type="button"
-            aria-pressed={date === day}
-            onClick={() => router.replace(day === today ? '/streaks' : `/streaks?date=${day}`, { scroll: false })}
-            className={chipClass(date === day)}
-          >
-            {day === today ? 'Today' : 'Tomorrow'}
-          </button>
-        ))}
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex gap-2" role="group" aria-label="Choose a day">
+          {[today, tomorrow].map((day) => (
+            <button
+              key={day}
+              type="button"
+              aria-pressed={date === day}
+              onClick={() => router.replace(day === today ? '/streaks' : `/streaks?date=${day}`, { scroll: false })}
+              className={chipClass(date === day)}
+            >
+              {day === today ? 'Today' : 'Tomorrow'}
+            </button>
+          ))}
+        </div>
+        {all.length > 1 ? (
+          <label className="type-secondary flex items-center gap-2">
+            Sort by
+            <select
+              value={sort}
+              onChange={(event) => setSort(event.target.value as StreakSort)}
+              className="type-interactive min-h-[44px] rounded-lg border border-[#DCE9EA] bg-white px-3 text-[#063f46]"
+            >
+              <option value="longest">Longest streak</option>
+              <option value="consistent">Most consistent this season</option>
+            </select>
+          </label>
+        ) : null}
       </div>
       {markets.length > 1 ? (
         <div className="-mx-4 mb-4 flex gap-2 overflow-x-auto px-4 pb-1 sm:mx-0 sm:flex-wrap sm:px-0" role="group" aria-label="Filter by stat">
@@ -114,8 +130,8 @@ function Streaks() {
 
       <div className="type-secondary mt-8 max-w-3xl space-y-2">
         <p>
-          Every game is measured against the line posted now, not the line posted that night. Sorted by how often the
-          player cleared it all season, with one stat per player. Lines one book posts alone and overs priced shorter
+          Every game is measured against the line posted now, not the line posted that night. Each player is
+          listed once, for the stat with their longest streak. Lines one book posts alone and overs priced shorter
           than −200 are left out, and so are players listed out or doubtful. Games a player sat out are skipped.
         </p>
         {/* From the backtest on stored closing lines, 2026-11-02 to 2026-12-26: 158 of 317. */}
