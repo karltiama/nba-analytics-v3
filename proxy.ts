@@ -11,6 +11,7 @@ export const config = {
     // Do not session-gate `/` — logged-in users may still visit home.
     '/',
     '/tonight',
+    '/streaks',
     '/login',
     '/signup',
     '/forgot-password',

@@ -6,6 +6,7 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { GameCard, addDaysET, getTodayET, getDateLabel, type Game } from '@/components/betting';
 import { GameCardSkeleton } from '@/components/betting/skeletons';
+import { TonightStreaks } from '@/components/betting/TonightStreaks';
 import { AppQueryProvider } from '@/lib/query/provider';
 import { parseSlateDate } from '@/lib/pregame-matchup/href';
 import { useScoreboard } from '@/lib/scoreboard/use-scoreboard';
@@ -153,6 +154,8 @@ function TonightSlate({ signedIn }: { signedIn: boolean }) {
           ))}
         </div>
       )}
+
+      {date === todayEt || date === addDaysET(todayEt, 1) ? <TonightStreaks date={date} /> : null}
 
       {signedIn ? (
         <p className="mt-8 text-sm text-[#4a6366]">
