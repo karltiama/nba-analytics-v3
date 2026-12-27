@@ -26,6 +26,12 @@ describe('injury retention Lambda', () => {
     }
   });
 
+  it('reads the odds mode from its own variable, behind the same prune flags', () => {
+    expect(resolveInjuryRetentionMode({ ...open, ODDS_RETENTION_MODE: 'execute' }, 'ODDS_RETENTION_MODE').mode).toBe('execute');
+    expect(resolveInjuryRetentionMode({ ...open, PRUNE_ENABLED: '0', ODDS_RETENTION_MODE: 'execute' }, 'ODDS_RETENTION_MODE').mode).toBe('archive');
+    expect(resolveInjuryRetentionMode({ ...open }, 'ODDS_RETENTION_MODE').mode).toBe('plan');
+  });
+
   it('treats only a missing object as missing, and writes days create-only', async () => {
     const send = vi.fn()
       .mockRejectedValueOnce(Object.assign(new Error('x'), { name: 'NoSuchKey' }))
