@@ -56,7 +56,7 @@ export function contextLine(streak: PropStreak): string {
 }
 
 export const VERDICT_LABEL = {
-  backed_up: 'Backed up by the season',
+  backed_up: 'Regular all season',
   mixed: 'Mixed season',
   new: 'Out of character',
   early: 'Small sample',

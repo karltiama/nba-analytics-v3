@@ -63,7 +63,7 @@ function Streaks() {
       <div className="mb-6 max-w-3xl sm:mb-8">
         <h1 className="font-display text-4xl font-extrabold uppercase tracking-tight sm:text-5xl">Prop streaks</h1>
         <p className="mt-3 text-base text-[#4a6366] sm:text-lg">
-          Players who cleared the line now posted in each of their last five games or more, next to what the rest of
+          Players who cleared the line now posted in each of their last five games played or more, next to what the rest of
           their season says about it.
         </p>
       </div>
@@ -116,9 +116,13 @@ function Streaks() {
         <p>
           Every game is measured against the line posted now, not the line posted that night. Sorted by how often the
           player cleared it all season, with one stat per player. Lines one book posts alone and overs priced shorter
-          than −200 are left out, and so are players listed out or doubtful.
+          than −200 are left out, and so are players listed out or doubtful. Games a player sat out are skipped.
         </p>
-        <p>A streak describes past games. It does not predict the next one.</p>
+        {/* From the backtest on stored closing lines, 2026-11-02 to 2026-12-26: 158 of 317. */}
+        <p>
+          A streak describes past games. It does not predict the next one. We checked 317 lines where a player was on
+          a run like these between Nov 2 and Dec 26, and the over hit 158 times, about half.
+        </p>
         {data?.lines_at ? <p>Lines captured {capturedAt(data.lines_at)} or later.</p> : null}
       </div>
     </>
