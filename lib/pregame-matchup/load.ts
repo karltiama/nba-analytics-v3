@@ -126,6 +126,13 @@ const STARTERS_SQL = `
   WHERE s.season = $1 AND s.team_id = ANY($2)
     AND (g.start_time AT TIME ZONE 'America/New_York')::date < $3::date`;
 
+/** Each team's newest box-score date before this game. The starters section hides a lineup older than it. */
+const TEAM_LAST_PLAYED_SQL = `
+  SELECT t.team_id::text AS team_id, max(t.game_date)::text AS last_played
+  FROM analytics.team_game_stats t
+  WHERE t.season::text = $1 AND t.team_id::text = ANY($2::text[]) AND t.game_date < $3::date
+  GROUP BY t.team_id`;
+
 /** This game's own starters, for the postgame recap. */
 const GAME_STARTERS_SQL = `
   SELECT s.team_id, s.player_id, COALESCE(NULLIF(TRIM(p.full_name), ''), s.player_id) AS name
@@ -241,6 +248,21 @@ async function loadStarterRows(
       name: String(r.name),
       position: r.position == null || String(r.position).trim() === '' ? null : String(r.position),
     }));
+  } catch {
+    return null;
+  }
+}
+
+/** Null when the read fails: the starters section then shows the newest lineup without the age check. */
+async function loadTeamLastPlayed(
+  run: Sql,
+  game: { season: number | string; visitorTeamId: string; homeTeamId: string; etDate: string }
+): Promise<Record<string, string> | null> {
+  try {
+    const rows = await run(TEAM_LAST_PLAYED_SQL, [String(game.season), [game.visitorTeamId, game.homeTeamId], game.etDate]);
+    const out: Record<string, string> = {};
+    for (const r of rows) if (r.last_played != null) out[String(r.team_id)] = String(r.last_played);
+    return out;
   } catch {
     return null;
   }
@@ -418,7 +440,7 @@ export async function loadPregameMatchup(input: {
   const teamIds: [string, string] = [game.visitorTeamId, game.homeTeamId];
   const playerQuery = historicalPlayerQuery(window, teamIds);
   const identity = teamIdentityQuery(teamIds);
-  const [teamResult, playerResult, identityResult, current, context, injuryReport, starterRows] = await Promise.all([
+  const [teamResult, playerResult, identityResult, current, context, injuryReport, starterRows, teamLastPlayed] = await Promise.all([
     run(teamQuery.text, teamQuery.params),
     run(playerQuery.text, playerQuery.params),
     run(identity.text, identity.params),
@@ -426,6 +448,7 @@ export async function loadPregameMatchup(input: {
     loadGameContext(run, game, now, env),
     loadInjuryReport(run, game, awayAbbr, homeAbbr, now, env),
     loadStarterRows(run, game),
+    loadTeamLastPlayed(run, game),
   ]);
   const identities = new Map(
     identityResult.map((row) => [String(row.team_id), { abbreviation: row.abbreviation == null ? null : String(row.abbreviation), fullName: row.full_name == null ? null : String(row.full_name) }])
@@ -477,6 +500,7 @@ export async function loadPregameMatchup(input: {
         ],
         rows: starterRows,
         injuries: injuryReport,
+        lastPlayed: teamLastPlayed,
       })
     : null;
   const starterQ1 = game.lifecycle === 'final' ? null : await loadStarterQ1(run, game, starters);

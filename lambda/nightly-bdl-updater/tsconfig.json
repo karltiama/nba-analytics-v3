@@ -29,7 +29,8 @@
     "recovery-execute.ts",
     "player-period-scoring.ts",
     "period-scores.ts",
-    "player-game-stat-documents.ts"
+    "player-game-stat-documents.ts",
+    "game-starters.ts"
   ],
   "exclude": ["node_modules", "dist"]
 }

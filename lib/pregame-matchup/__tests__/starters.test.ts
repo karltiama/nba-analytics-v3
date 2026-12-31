@@ -95,4 +95,32 @@ describe('buildStarters', () => {
     expect(m.injuryAdjusted).toBe(false);
     expect(m.teams[0].likely!.map((p) => p.playerId)).toContain('bigs');
   });
+
+  it('shows no lineup when the team has played since its newest starters', () => {
+    const m = buildStarters({
+      seasonLabel: '2026–27',
+      teams,
+      rows,
+      injuries: report([]),
+      lastPlayed: { ORL: '2026-12-30' },
+    })!;
+    const orl = m.teams[0];
+    expect(orl.stale).toEqual({ lastPlayedDate: '2026-12-30' });
+    expect(orl.likely).toBeNull();
+    expect(orl.regularsBack).toEqual([]);
+    expect(orl.lastGameDate).toBe('2026-10-29');
+    expect(orl.lastFive.map((p) => p.playerId)).toEqual(['pg', 'sg', 'sf', 'pf', 'bigs']);
+  });
+
+  it('keeps the lineup when the newest starters are from the team\'s last game', () => {
+    const m = buildStarters({ seasonLabel: '2026–27', teams, rows, injuries: report([]), lastPlayed: { ORL: '2026-10-29' } })!;
+    expect(m.teams[0].stale).toBeNull();
+    expect(m.teams[0].likely).toHaveLength(5);
+  });
+
+  it('skips the age check when last-played dates are unavailable', () => {
+    const m = buildStarters({ seasonLabel: '2026–27', teams, rows, injuries: report([]), lastPlayed: null })!;
+    expect(m.teams[0].stale).toBeNull();
+    expect(m.teams[0].likely).toHaveLength(5);
+  });
 });
