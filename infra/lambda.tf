@@ -40,7 +40,9 @@ locals {
   game_status_sync_schedule_state   = contains(local.essential_ingestion_schedule_allowlist, "game_status_sync") ? "ENABLED" : (local.ingestion_schedule_lock ? "DISABLED" : (local.family_schedule_enabled.game_status_sync ? "ENABLED" : "DISABLED"))
   shadow_schedule_state             = contains(local.essential_ingestion_schedule_allowlist, "shadow") ? "ENABLED" : (local.ingestion_schedule_lock ? "DISABLED" : (local.family_schedule_enabled.shadow ? "ENABLED" : "DISABLED"))
   scoreboard_schedule_state         = contains(local.essential_ingestion_schedule_allowlist, "scoreboard") ? "ENABLED" : (local.ingestion_schedule_lock ? "DISABLED" : (local.family_schedule_enabled.scoreboard ? "ENABLED" : "DISABLED"))
-  nightly_bdl_certified_code_sha256 = "S6jGVAwmexDhQrMrKYTAYzje2GcQHR6cxG4+jLHvWdk="
+  # Live package deployed 2026-12-03 03:43 UTC. Its dist/index.js matches a da1e5c31 build byte for byte
+  # once absolute node_modules path prefixes are removed (checked 2026-12-31).
+  nightly_bdl_certified_code_sha256 = "6LwDCKgyiMtoF2VOW9DbwNpuUB3/iIcpek9FjDpdTA4="
   # The shared lambda_env login is the privileged role. Nightly keeps the
   # restricted ingestion login supplied only by nightly_lambda_env.
   nightly_database_url = lookup(var.nightly_lambda_env, "SUPABASE_DB_URL", "")
