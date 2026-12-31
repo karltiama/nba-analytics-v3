@@ -18,6 +18,7 @@
  * - BDL_SCHEDULE_SYNC_DAYS_FORWARD (optional, default: 14) — ET calendar days after today to
  *   upsert scheduled/final games into raw + analytics (playoffs & slate discovery).
  * - DISABLE_BDL_SCHEDULE_SYNC (optional, set to "1" to skip that step)
+ * - DISABLE_GAME_STARTERS (optional, set to "1" to skip the starters step)
  *
  * Recovery is a separate explicit payload. It does not run for a scheduled event,
  * and it does not bypass DATA_MODE / OFFSEASON_MODE / CRON_DRY_RUN.
@@ -75,6 +76,7 @@ import {
   replaceGamePlayerPeriodScoring,
 } from './player-period-scoring';
 import { extractPeriodScores, periodScoresParams, upsertGamePeriodScoresSql } from './period-scores';
+import { syncGameStarters } from './game-starters';
 import { isExplicitRecoveryEvent, recoveryOnlyEnabled, type RecoveryPlan } from './recovery-plan';
 import { cappedRecoveryRetries, fetchRecoveryGames } from './recovery-fetch';
 import type { ProviderGame } from './recovery-select';
@@ -123,6 +125,8 @@ import {
 // ============================================
 
 const BDL_BASE = 'https://api.balldontlie.io/v1';
+/** GOAT tier. Lineups exist only once a game has tipped. */
+const BDL_LINEUPS_URL = 'https://api.balldontlie.io/nba/v1/lineups';
 const SUPABASE_DB_URL = process.env.SUPABASE_DB_URL;
 const BALLDONTLIE_API_KEY = process.env.BALLDONTLIE_API_KEY || process.env.BALDONTLIE_API_KEY;
 const REQUEST_DELAY_MS = parseInt(process.env.BALLDONTLIE_REQUEST_DELAY_MS || '200', 10);
@@ -306,6 +310,39 @@ async function syncPlayerPeriodScoring(
   console.log(
     `  Done. ${result.playerPeriodGames} games (${result.playerPeriodNotReconciled} not matching box), ${result.playerPeriodFailed} failed.`
   );
+}
+
+/**
+ * Starters for Final games without them (tonight's plus a short catch-up window), from BDL lineups.
+ * Runs after the box score steps. Non-fatal: a failure here is logged and never fails the nightly run.
+ */
+async function syncGameStartersStep(season: number, result: PipelineResult): Promise<void> {
+  if (process.env.DISABLE_GAME_STARTERS === '1') {
+    console.log('[11] Game starters skipped (DISABLE_GAME_STARTERS=1).');
+    return;
+  }
+  console.log('[11] Game starters from BDL lineups...');
+  try {
+    const r = await syncGameStarters(String(season), {
+      query: (text, params) => pool.query(text, params),
+      connect: () => pool.connect(),
+      fetchLineups: async (gameId) => {
+        const params = new URLSearchParams();
+        params.append('game_ids[]', gameId);
+        const res = await fetchWithRetry(`${BDL_LINEUPS_URL}?${params.toString()}`);
+        const payload = res.ok ? await res.json() : null;
+        await sleep(REQUEST_DELAY_MS);
+        return { httpStatus: res.status, payload };
+      },
+      outOfTime: () => runDeadlineMs != null && Date.now() > runDeadlineMs - 30_000,
+    });
+    result.gameStartersWritten = r.written;
+    result.gameStartersNotReady = r.notReady;
+    result.gameStartersFailed = r.failed;
+    console.log(`  Done. ${r.written} of ${r.candidates} games written, ${r.notReady} not ready, ${r.failed} failed.`);
+  } catch (err) {
+    console.error(JSON.stringify({ evt: 'game_starters_failed', stage: 'step', error: String(err) }));
+  }
 }
 
 class NightlyWindowRefusal extends Error {}
@@ -816,6 +853,9 @@ interface PipelineResult {
   playerPeriodGames: number;
   playerPeriodNotReconciled: number;
   playerPeriodFailed: number;
+  gameStartersWritten?: number;
+  gameStartersNotReady?: number;
+  gameStartersFailed?: number;
   storageDenied?: boolean;
   admissionReason?: string;
   automaticReconciliation?: GapReconciliationReport;
@@ -1306,7 +1346,10 @@ async function runPipeline(): Promise<PipelineResult> {
     console.log(`  Upserted ${scheduleGames.length} game rows (raw + analytics).`);
   }
 
-  if (finalGames.length === 0) return finishNightlyAndReconcile(result);
+  if (finalGames.length === 0) {
+    await syncGameStartersStep(season, result);
+    return finishNightlyAndReconcile(result);
+  }
 
   const gameIds = finalGames.map((g: any) => g.id);
 
@@ -1730,6 +1773,7 @@ async function runPipeline(): Promise<PipelineResult> {
   }
 
   await syncPlayerPeriodScoring(finalGames, result);
+  await syncGameStartersStep(season, result);
 
   return finishNightlyAndReconcile(result);
   } catch (err) {

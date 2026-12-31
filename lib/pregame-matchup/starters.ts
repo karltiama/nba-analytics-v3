@@ -38,6 +38,11 @@ export type StartersTeam = {
   unfilled: { playerId: string; name: string; status: string }[];
   /** Healthy regular starters who did not start last game. */
   regularsBack: LikelyStarter[];
+  /**
+   * Set when the team has played since its newest starters row: the starters feed is behind, so
+   * no lineup is shown. `lastPlayedDate` is the team's newest box score before this game.
+   */
+  stale: { lastPlayedDate: string } | null;
 };
 
 export type StartersModel = {
@@ -68,6 +73,8 @@ export function buildStarters(input: {
   teams: { teamId: string; abbr: string }[];
   rows: StarterRow[];
   injuries: InjuryReport | null;
+  /** Each team's newest box-score date before this game (ET). Omitted or missing: not checked. */
+  lastPlayed?: Record<string, string> | null;
 }): StartersModel | null {
   if (input.rows.length === 0) return null;
   const injuryAdjusted = input.injuries?.status === 'listed' || input.injuries?.status === 'none';
@@ -109,7 +116,23 @@ export function buildStarters(input: {
       };
     };
     if (!last) {
-      return { teamId: team.teamId, abbr: team.abbr, games: 0, lastGameDate: null, lastFive: [], likely: null, unfilled: [], regularsBack: [] };
+      return { teamId: team.teamId, abbr: team.abbr, games: 0, lastGameDate: null, lastFive: [], likely: null, unfilled: [], regularsBack: [], stale: null };
+    }
+
+    const lastPlayedDate = input.lastPlayed?.[team.teamId] ?? null;
+    if (lastPlayedDate && lastPlayedDate > last[1].date) {
+      // The team has played since its newest certified lineup. An old five is worse than none.
+      return {
+        teamId: team.teamId,
+        abbr: team.abbr,
+        games: games.length,
+        lastGameDate: last[1].date,
+        lastFive: last[1].rows.map(starter),
+        likely: null,
+        unfilled: [],
+        regularsBack: [],
+        stale: { lastPlayedDate },
+      };
     }
 
     const lastFive = last[1].rows.map(starter);
@@ -155,6 +178,7 @@ export function buildStarters(input: {
       likely,
       unfilled,
       regularsBack,
+      stale: null,
     };
   });
 

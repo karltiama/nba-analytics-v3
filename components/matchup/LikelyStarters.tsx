@@ -79,9 +79,19 @@ function TeamCard({ team, q1 }: { team: StartersTeam; q1: StarterQ1Model | null 
       <div className="flex items-baseline justify-between gap-2 border-b border-[#DCE9EA] pb-1.5">
         <h3 className="type-section-heading text-[#063f46]">{team.abbr}</h3>
         <span className="type-metadata">
-          {team.lastGameDate ? `${changed ? 'Last lineup, adjusted' : 'Same as last game'} · ${shortDate(team.lastGameDate)}` : 'No starts yet'}
+          {team.stale
+            ? `Last lineup on file · ${shortDate(team.lastGameDate!)}`
+            : team.lastGameDate
+              ? `${changed ? 'Last lineup, adjusted' : 'Same as last game'} · ${shortDate(team.lastGameDate)}`
+              : 'No starts yet'}
         </span>
       </div>
+      {team.stale ? (
+        <p className="type-metadata mt-1.5" data-starters-stale>
+          Starters haven&apos;t been updated since {shortDate(team.lastGameDate!)}. {team.abbr} has played since (last on{' '}
+          {shortDate(team.stale.lastPlayedDate)}), so no lineup is shown.
+        </p>
+      ) : null}
       {team.likely ? (
         <ul className="divide-y divide-[#EEF4F3]">
           {team.likely.map((p) => (

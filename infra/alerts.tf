@@ -160,6 +160,38 @@ resource "aws_cloudwatch_metric_alarm" "nightly_gap_reconciliation_failed" {
   depends_on = [aws_cloudwatch_log_metric_filter.nightly_gap_reconciliation_failed]
 }
 
+# Starters trail box scores. nightly-bdl-updater logs game_starters_behind when the newest
+# analytics.game_starters date is 2+ days older than the newest box score (or there are none).
+# The matchup page's likely starters read that table. A night with no box scores logs nothing.
+resource "aws_cloudwatch_log_metric_filter" "nightly_game_starters_behind" {
+  name = "court-context-nightly-game-starters-behind"
+  # Direct function name, as above, so a targeted plan does not refresh other functions.
+  log_group_name = "/aws/lambda/${aws_lambda_function.nightly_bdl_updater.function_name}"
+  pattern        = "\"game_starters_behind\""
+
+  metric_transformation {
+    name      = "GameStartersBehind-nightly"
+    namespace = local.ingestion_metric_ns
+    value     = "1"
+  }
+}
+
+resource "aws_cloudwatch_metric_alarm" "nightly_game_starters_behind" {
+  alarm_name          = "court-context-nightly-game-starters-behind"
+  alarm_description   = "nightly-bdl-updater logged game_starters_behind: likely starters on the matchup page are 2+ days older than the newest box score. Read that log line and any game_starters_not_ready or game_starters_failed lines from the same run. A later OK only means this signal went quiet."
+  namespace           = local.ingestion_metric_ns
+  metric_name         = "GameStartersBehind-nightly"
+  statistic           = "Sum"
+  period              = 300
+  evaluation_periods  = 1
+  threshold           = 1
+  comparison_operator = "GreaterThanOrEqualToThreshold"
+  treat_missing_data  = "notBreaching"
+  alarm_actions       = local.ingestion_alarm_actions
+
+  depends_on = [aws_cloudwatch_log_metric_filter.nightly_game_starters_behind]
+}
+
 # ---------------------------------------------------------------------------
 # Status-sync season-phase readiness (season_phase_readiness log event).
 # Evaluated only after a run that wrote; `status` and `ready` are separate verdicts.
