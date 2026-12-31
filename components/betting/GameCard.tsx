@@ -124,6 +124,8 @@ interface GameCardProps {
    * basketball facts after. Default remains market so other views are unchanged.
    */
   presentation?: 'market' | 'scoreboard';
+  /** Pregame story cards fold injuries, ranks and affected props behind one line. */
+  compact?: boolean;
 }
 
 function formatOdds(odds: number | null | undefined): string {
@@ -430,6 +432,7 @@ export function GameCard({
   researchDate,
   samplePreview = false,
   presentation = 'market',
+  compact = false,
 }: GameCardProps) {
   const dateForProps =
     (game.gameDate && /^\d{4}-\d{2}-\d{2}/.test(String(game.gameDate))
@@ -639,7 +642,7 @@ export function GameCard({
       </div>
 
       {storyMode ? (
-        <PregameStoryBody game={game} story={story} market={marketDisplay} hasOdds={hasOdds} />
+        <PregameStoryBody game={game} story={story} market={marketDisplay} hasOdds={hasOdds} compact={compact} />
       ) : (
       <>
       {showScoreline && !scoreboardPresentation && (

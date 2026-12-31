@@ -1,7 +1,9 @@
+import { ChevronDown } from 'lucide-react';
 import { TeamLogo } from '@/components/nba/TeamLogo';
 import {
   LastFiveSkeleton,
   MarketCellsSkeleton,
+  StoryDetailsLineSkeleton,
   StoryDetailsSkeleton,
   StoryTextSkeleton,
 } from '@/components/betting/skeletons';
@@ -247,17 +249,58 @@ function PriceRow({ abbr, value, pct, favorite }: { abbr: string; value: string;
   );
 }
 
+/** What the folded part of a compact card holds, so nobody has to open it to know who is missing. */
+function detailsSummary(story: CardStory): string {
+  const { absences } = story;
+  const listed = absences
+    ? [absences.away, absences.home].reduce((sum, team) => sum + team.players.length + team.extra, 0)
+    : null;
+  const injuries = listed == null ? 'No injury report yet' : listed === 0 ? 'Nobody out' : `${listed} out or in doubt`;
+  const rest = story.affected ? `props without ${story.affected.player}` : story.ranks ? 'matchup ranks' : null;
+  return rest ? `${injuries}, ${rest}` : injuries;
+}
+
+/** Affected props or league ranks, then who is out. */
+function StoryDetails({ story, away, home }: { story: CardStory; away: string; home: string }) {
+  return (
+    <>
+      {story.affected ? (
+        <AffectedProps affected={story.affected} />
+      ) : story.ranks ? (
+        <div className="mx-4 mt-3.5 space-y-2 sm:mx-5" data-story-ranks>
+          <h4 className={LABEL}>Matchup, league rank</h4>
+          <RankRow offenseAbbr={away} offense={story.ranks.away.offense} defenseAbbr={home} defense={story.ranks.home.defense} />
+          <RankRow offenseAbbr={home} offense={story.ranks.home.offense} defenseAbbr={away} defense={story.ranks.away.defense} />
+        </div>
+      ) : null}
+      <div className="mx-4 mt-3.5 min-h-28 sm:mx-5">
+        <h4 className={`${LABEL} mb-1`}>Out or in doubt, points a game</h4>
+        {story.absences ? (
+          <div className="grid grid-cols-2 gap-4">
+            <AbsenceList team={story.absences.away} side="away" />
+            <AbsenceList team={story.absences.home} side="home" />
+          </div>
+        ) : (
+          <p className="type-secondary" data-injuries-unavailable>No injury report yet.</p>
+        )}
+      </div>
+    </>
+  );
+}
+
 /** Everything between the header and the buttons on a pregame card. A null story is still loading. */
 export function PregameStoryBody({
   game,
   story,
   market,
   hasOdds,
+  compact = false,
 }: {
   game: Game;
   story: CardStory | null;
   market: ReturnType<typeof twoWayMarketDisplay>;
   hasOdds: boolean;
+  compact?: boolean;
 }) {
   const away = game.awayTeam.abbreviation;
   const home = game.homeTeam.abbreviation;
@@ -273,7 +316,7 @@ export function PregameStoryBody({
         <Team team={game.homeTeam} form={story?.form.home ?? null} pending={!story} right />
       </div>
 
-      <div className="mx-4 min-h-[112px] rounded-xl bg-[#E8F6F1] px-3 py-2.5 sm:mx-5" data-story={story?.kind ?? 'loading'}>
+      <div className={`mx-4 rounded-xl bg-[#E8F6F1] px-3 py-2.5 sm:mx-5 ${compact ? 'min-h-[84px]' : 'min-h-[112px]'}`} data-story={story?.kind ?? 'loading'}>
         {story ? (
           <>
             <div className="flex items-start justify-between gap-3">
@@ -323,28 +366,21 @@ export function PregameStoryBody({
         </p>
       ) : null}
 
-      {story?.affected ? (
-        <AffectedProps affected={story.affected} />
-      ) : story?.ranks ? (
-        <div className="mx-4 mt-3.5 space-y-2 sm:mx-5" data-story-ranks>
-          <h4 className={LABEL}>Matchup, league rank</h4>
-          <RankRow offenseAbbr={away} offense={story.ranks.away.offense} defenseAbbr={home} defense={story.ranks.home.defense} />
-          <RankRow offenseAbbr={home} offense={story.ranks.home.offense} defenseAbbr={away} defense={story.ranks.away.defense} />
-        </div>
-      ) : null}
-
-      {story ? (
-        <div className="mx-4 mt-3.5 min-h-28 sm:mx-5">
-          <h4 className={`${LABEL} mb-1`}>Out or in doubt, points a game</h4>
-          {story.absences ? (
-            <div className="grid grid-cols-2 gap-4">
-              <AbsenceList team={story.absences.away} side="away" />
-              <AbsenceList team={story.absences.home} side="home" />
-            </div>
-          ) : (
-            <p className="type-secondary" data-injuries-unavailable>No injury report yet.</p>
-          )}
-        </div>
+      {story && compact ? (
+        <details className="group mx-4 mt-2 sm:mx-5" data-story-more>
+          <summary className="type-interactive flex min-h-[44px] cursor-pointer list-none items-center justify-between gap-2 text-[#075B5C] [&::-webkit-details-marker]:hidden">
+            <span className="min-w-0 truncate">{detailsSummary(story)}</span>
+            <ChevronDown className="h-4 w-4 shrink-0 transition-transform group-open:rotate-180" aria-hidden="true" />
+          </summary>
+          {/* The sections carry the card's own side margins, which the summary line already has. */}
+          <div className="-mx-4 -mt-3 sm:-mx-5">
+            <StoryDetails story={story} away={away} home={home} />
+          </div>
+        </details>
+      ) : story ? (
+        <StoryDetails story={story} away={away} home={home} />
+      ) : compact ? (
+        <StoryDetailsLineSkeleton />
       ) : (
         <StoryDetailsSkeleton />
       )}

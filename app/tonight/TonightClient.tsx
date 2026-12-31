@@ -6,7 +6,7 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { GameCard, addDaysET, getTodayET, getDateLabel, type Game } from '@/components/betting';
 import { GameCardSkeleton } from '@/components/betting/skeletons';
-import { TonightStreaks, TonightStreaksTeaser } from '@/components/betting/TonightStreaks';
+import { TonightStreaks } from '@/components/betting/TonightStreaks';
 import { AppQueryProvider } from '@/lib/query/provider';
 import { parseSlateDate } from '@/lib/pregame-matchup/href';
 import { useScoreboard } from '@/lib/scoreboard/use-scoreboard';
@@ -86,18 +86,16 @@ function TonightSlate({ signedIn }: { signedIn: boolean }) {
 
   return (
     <>
-      <div className="mb-6 sm:mb-8 max-w-3xl">
-        <p className="text-xs font-semibold uppercase tracking-wider text-[#075B5C]">Live slate · no account needed</p>
-        <h1 className="mt-2 font-display text-4xl sm:text-5xl font-extrabold tracking-tight uppercase" data-tonight-heading>
-          {heading}
-        </h1>
-        <p className="mt-3 text-base sm:text-lg text-[#4a6366]">
-          Every game with the story behind it: rest, who is out, recent form, and the lines that matter. Open any
-          matchup for the full breakdown.
-        </p>
-      </div>
-
-      <div className="mb-4 flex items-center justify-between gap-3">
+      <div className="mb-5 flex flex-wrap items-end justify-between gap-x-6 gap-y-3">
+        <div className="max-w-2xl">
+          <h1 className="font-display text-4xl sm:text-5xl font-extrabold tracking-tight uppercase" data-tonight-heading>
+            {heading}
+          </h1>
+          <p className="mt-1 text-base text-[#4a6366]">
+            {loading ? 'Loading games' : `${cards.length} ${cards.length === 1 ? 'game' : 'games'}`}, each with the story
+            behind it. No account needed.
+          </p>
+        </div>
         <div className="flex items-center gap-1" role="group" aria-label="Choose a day">
           <button
             type="button"
@@ -119,17 +117,14 @@ function TonightSlate({ signedIn }: { signedIn: boolean }) {
             <ChevronRight className="h-4 w-4" />
           </button>
         </div>
-        <span className="text-sm text-[#4a6366]">
-          {loading ? 'Loading…' : `${cards.length} ${cards.length === 1 ? 'game' : 'games'}`}
-        </span>
       </div>
 
-      {hasStreaks ? <TonightStreaksTeaser date={date} /> : null}
+      {hasStreaks ? <TonightStreaks date={date} upcoming={pregameIds.length > 0} /> : null}
 
       {loading ? (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
           {[...Array(6)].map((_, i) => (
-            <GameCardSkeleton key={i} />
+            <GameCardSkeleton key={i} compact />
           ))}
         </div>
       ) : cards.length === 0 ? (
@@ -150,16 +145,14 @@ function TonightSlate({ signedIn }: { signedIn: boolean }) {
           ) : null}
         </div>
       ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 has-[details[open]]:items-start">
           {cards.map((game, index) => (
             <div key={game.id} className="slide-up h-full" style={{ animationDelay: `${index * 50}ms` }}>
-              <GameCard game={game} researchDate={date} presentation="scoreboard" />
+              <GameCard game={game} researchDate={date} presentation="scoreboard" compact />
             </div>
           ))}
         </div>
       )}
-
-      {hasStreaks ? <TonightStreaks date={date} /> : null}
 
       {signedIn ? (
         <p className="mt-8 text-sm text-[#4a6366]">

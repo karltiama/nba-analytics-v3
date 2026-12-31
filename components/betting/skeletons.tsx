@@ -98,8 +98,17 @@ export function StoryDetailsSkeleton() {
   );
 }
 
+/** The one folded line a compact card shows in place of those sections. */
+export function StoryDetailsLineSkeleton() {
+  return (
+    <div className="mx-4 mt-2 flex h-11 items-center sm:mx-5">
+      <Bar className="h-3 w-44" />
+    </div>
+  );
+}
+
 /** A whole pregame card, shown before the slate itself has loaded. Same shape as PregameStoryBody. */
-export function GameCardSkeleton() {
+export function GameCardSkeleton({ compact = false }: { compact?: boolean }) {
   return (
     <div
       className="flex h-full flex-col overflow-hidden rounded-2xl border border-[#DCE9EA] bg-white shadow-sm"
@@ -122,13 +131,13 @@ export function GameCardSkeleton() {
           </div>
         ))}
       </div>
-      <div className="mx-4 min-h-[112px] rounded-xl bg-[#E8F6F1] px-3 py-2.5 sm:mx-5">
+      <div className={`mx-4 rounded-xl bg-[#E8F6F1] px-3 py-2.5 sm:mx-5 ${compact ? 'min-h-[84px]' : 'min-h-[112px]'}`}>
         <StoryTextSkeleton />
       </div>
       <div className="mx-4 mt-3 grid grid-cols-[1fr_0.8fr_1.35fr] divide-x divide-[#DCE9EA] rounded-xl border border-[#DCE9EA] sm:mx-5">
         <MarketCellsSkeleton />
       </div>
-      <StoryDetailsSkeleton />
+      {compact ? <StoryDetailsLineSkeleton /> : <StoryDetailsSkeleton />}
       <div className="mt-auto grid grid-cols-2 gap-2 px-4 pb-4 pt-4 sm:px-5">
         <Bar className="h-[46px] rounded-xl bg-[#CFE0E0]" />
         <Bar className="h-[46px] rounded-xl" />
