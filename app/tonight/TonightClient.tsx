@@ -147,7 +147,7 @@ function TonightSlate({ signedIn }: { signedIn: boolean }) {
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 has-[details[open]]:items-start">
           {cards.map((game, index) => (
-            <div key={game.id} className="slide-up h-full" style={{ animationDelay: `${index * 50}ms` }}>
+            <div key={game.id} className="slide-up" style={{ animationDelay: `${index * 50}ms` }}>
               <GameCard game={game} researchDate={date} presentation="scoreboard" compact />
             </div>
           ))}
