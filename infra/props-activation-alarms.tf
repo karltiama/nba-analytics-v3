@@ -16,7 +16,7 @@ resource "aws_cloudwatch_log_metric_filter" "player_props_admission_refused" {
 
 resource "aws_cloudwatch_metric_alarm" "player_props_admission_refused" {
   alarm_name          = "court-context-player-props-admission-refused"
-  alarm_description   = "The player-props controller refused a wave because the cluster plus protected reservations leaves no room under the 350 MB operating target. No games were queued. This is a storage refusal, not an empty slate or a deduped wave. Check the cluster measurement and outstanding reservations."
+  alarm_description   = "The player-props controller refused a wave because the cluster plus protected reservations leaves no room under the 390 MB operating target. No games were queued. This is a storage refusal, not an empty slate or a deduped wave. Check the cluster measurement and outstanding reservations."
   namespace           = local.ingestion_metric_ns
   metric_name         = "AdmissionRefused-player-props"
   statistic           = "Sum"

@@ -1240,7 +1240,7 @@ describe('bounded statistical recovery', () => {
 
   it('refuses admission before provider acquisition when the reservation does not fit', async () => {
     const event = manifest([gameId]);
-    const { mod } = await prepared(event, { clusterBytes: 349_000_000 });
+    const { mod } = await prepared(event, { clusterBytes: CLUSTER_WARNING_BYTES - 1_000_000 });
     const response = await mod.handler(event);
     const body = JSON.parse(response.body);
     expect(body.status).toBe('storage_denied');
@@ -1499,7 +1499,7 @@ async function openScheduledGap(options?: { clusterBytes?: number; invocationId?
         reads >= 4 ? new Date().toISOString() : new Date(Date.now() - 8_000 + reads * 200).toISOString();
       const clusterBytes =
         options?.admissionOnRead != null && reads >= options.admissionOnRead
-          ? (options.clusterBytes ?? 349_000_000)
+          ? (options.clusterBytes ?? CLUSTER_WARNING_BYTES - 1_000_000)
           : 1_000_000;
       return {
         clusterBytes,
@@ -1691,7 +1691,7 @@ describe('scheduled statistical gap reconciliation', () => {
 
   it('refuses the write when storage admission has no room', async () => {
     h.gapCandidates = [gapRow(missed)];
-    const { mod } = await openScheduledGap({ admissionOnRead: 3, clusterBytes: 349_000_000 });
+    const { mod } = await openScheduledGap({ admissionOnRead: 3, clusterBytes: CLUSTER_WARNING_BYTES - 1_000_000 });
     const body = JSON.parse((await mod.handler()).body);
     expect(body.automaticReconciliation.outcome).toBe('admission_refused');
     expect(body.automaticReconciliation.success).toBe(false);

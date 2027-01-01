@@ -2,6 +2,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { CLUSTER_WARNING_BYTES } from '@/lib/ops/storage-budget';
+import {
+  INJURY_PHYSICAL_GROWTH_BOUND_BYTES,
+  PROPS_CONTROLLER_PHYSICAL_GROWTH_BOUND_BYTES,
+} from '@/lib/ops/storage-growth-bounds';
 import { summarizeClassifications } from '../../lambda/odds-pre-game-snapshot/normal-path';
 
 const dir = path.resolve(__dirname, '..');
@@ -38,8 +42,10 @@ describe('alarm consolidation', () => {
   it('warns about storage below the size that stops props pulls', () => {
     const filter = block('aws_cloudwatch_log_metric_filter', 'storage_early_warning');
     const bytes = Number(/clusterBytes >= (\d+)/.exec(filter)?.[1]);
-    expect(bytes).toBeLessThan(CLUSTER_WARNING_BYTES);
-    expect(bytes).toBeGreaterThan(CLUSTER_WARNING_BYTES * 0.95);
+    // The injury snapshot runs beside the 08:00 ET props pull and holds its envelope.
+    const firstRefusal = CLUSTER_WARNING_BYTES - INJURY_PHYSICAL_GROWTH_BOUND_BYTES - PROPS_CONTROLLER_PHYSICAL_GROWTH_BOUND_BYTES;
+    expect(bytes).toBeLessThan(firstRefusal);
+    expect(bytes).toBeGreaterThan(firstRefusal * 0.95);
     expect(block('aws_cloudwatch_metric_alarm', 'storage_early_warning'))
       .toMatch(/alarm_actions\s*=\s*local\.ingestion_alarm_actions/);
   });

@@ -146,7 +146,7 @@ export type OperatingRoom = {
 };
 
 /**
- * Room under the 350,000,000-byte operating target.
+ * Room under the 390,000,000-byte operating target.
  * Active ledger bytes are counted once. A scoreboard or props envelope that
  * is not already in that ledger is still reserved here, because those jobs
  * stay enabled and can claim during this batch.

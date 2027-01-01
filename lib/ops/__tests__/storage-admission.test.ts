@@ -15,6 +15,11 @@ import {
   RECLAMATION_ABORT_BYTES,
 } from '@/lib/ops/storage-budget';
 import {
+  GAME_STATUS_PHYSICAL_GROWTH_BOUND_BYTES,
+  NIGHTLY_PHYSICAL_GROWTH_BOUND_BYTES,
+  SCOREBOARD_PHYSICAL_GROWTH_BOUND_BYTES,
+} from '@/lib/ops/storage-growth-bounds';
+import {
   LEGACY_SETTLED_RECONCILE_GRACE_MS,
   MemoryStorageReservationStore,
   admitPersistentWrite,
@@ -68,8 +73,13 @@ function admit(input: {
 
 describe('shared admission contract', () => {
   it('keeps the published thresholds and does not treat reclamation abort as a write allowance', () => {
-    expect(CLUSTER_WARNING_BYTES).toBe(350_000_000);
+    expect(CLUSTER_WARNING_BYTES).toBe(390_000_000);
     expect(CLUSTER_RESTRICT_BYTES).toBe(400_000_000);
+    expect(CLUSTER_WARNING_BYTES).toBeLessThan(CLUSTER_RESTRICT_BYTES);
+    // Props stop before the essential collectors' reservations stop fitting under the halt.
+    expect(CLUSTER_WARNING_BYTES).toBeLessThan(
+      CLUSTER_HALT_BYTES - SCOREBOARD_PHYSICAL_GROWTH_BOUND_BYTES - GAME_STATUS_PHYSICAL_GROWTH_BOUND_BYTES - NIGHTLY_PHYSICAL_GROWTH_BOUND_BYTES
+    );
     expect(CLUSTER_HALT_BYTES).toBe(450_000_000);
     expect(RECLAMATION_ABORT_BYTES).toBe(490_000_000);
     expect(FREE_PLAN_QUOTA_BYTES).toBe(500_000_000);
@@ -91,7 +101,7 @@ describe('shared admission contract', () => {
     expect(store.snapshot().protectedBytes).toBe(0);
   });
 
-  it('admits a fresh complete measurement under the ceiling and warns at 350,000,000', async () => {
+  it('admits a fresh complete measurement under the ceiling and warns at 390,000,000', async () => {
     const fresh = await admit({ clusterBytes: 1_000 });
     expect(fresh.allowed).toBe(true);
     expect(fresh.alert).toBe('none');

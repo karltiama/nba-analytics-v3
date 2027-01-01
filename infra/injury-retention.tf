@@ -233,7 +233,7 @@ resource "aws_scheduler_schedule" "injury_retention" {
 resource "aws_cloudwatch_metric_alarm" "injury_retention_errors" {
   count               = var.injury_retention_create ? 1 : 0
   alarm_name          = "nba-injury-retention-errors"
-  alarm_description   = "The daily injury backup and cleanup failed. A day that failed its backup check was not deleted. Check the injury_retention_result log line for the day and reason. If it keeps failing, the database grows about 3 MB a day toward the 350 MB limit that stops props pulls."
+  alarm_description   = "The daily injury backup and cleanup failed. A day that failed its backup check was not deleted. Check the injury_retention_result log line for the day and reason. If it keeps failing, the database grows about 3 MB a day toward the 390 MB limit that stops props pulls."
   namespace           = "AWS/Lambda"
   metric_name         = "Errors"
   statistic           = "Sum"
@@ -269,13 +269,15 @@ resource "aws_cloudwatch_metric_alarm" "injury_retention_missed_cycles" {
   }
 }
 
-# Props pulls are refused when the database reaches 350,000,000 bytes (CLUSTER_WARNING_BYTES). The
-# scoreboard storage lines start near 396 MB, so this daily reading is the only earlier warning.
+# Props pulls are refused when the database plus active reservations reaches 390,000,000 bytes
+# (CLUSTER_WARNING_BYTES). The injury snapshot that runs beside the 08:00 ET props pull holds
+# 15,073,280, so that pull is refused from about 374.8 MB. The scoreboard storage lines start near
+# 396 MB, so this daily reading is the only earlier warning.
 resource "aws_cloudwatch_log_metric_filter" "storage_early_warning" {
   count          = var.injury_retention_create ? 1 : 0
   name           = "court-context-storage-early-warning"
   log_group_name = aws_cloudwatch_log_group.injury_retention[0].name
-  pattern        = "{ $.event = \"injury_retention_result\" && $.clusterBytes >= 340000000 }"
+  pattern        = "{ $.event = \"injury_retention_result\" && $.clusterBytes >= 360000000 }"
 
   metric_transformation {
     name      = "StorageEarlyWarning"
@@ -287,7 +289,7 @@ resource "aws_cloudwatch_log_metric_filter" "storage_early_warning" {
 resource "aws_cloudwatch_metric_alarm" "storage_early_warning" {
   count               = var.injury_retention_create ? 1 : 0
   alarm_name          = "court-context-storage-early-warning"
-  alarm_description   = "The database was at or above 340 MB at the daily reading. Props pulls are refused at 350 MB. Free space or find what is growing today. Read clusterBytes in the injury_retention_result log line. The reading is taken once a day, so this clears by itself even if the database is still large."
+  alarm_description   = "The database was at or above 360 MB at the daily reading. Props pulls can be refused from about 375 MB while the injury job holds reserved space, and always at 390 MB. Free space or find what is growing today. Read clusterBytes in the injury_retention_result log line. The reading is taken once a day, so this clears by itself even if the database is still large."
   namespace           = local.storage_metric_namespace
   metric_name         = "StorageEarlyWarning"
   statistic           = "Sum"

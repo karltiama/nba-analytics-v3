@@ -208,7 +208,7 @@ function uncoveredProtectedBytes(
 }
 
 /**
- * One controller claim. The 350,000,000-byte operating target is tighter than the halt.
+ * One controller claim. The 390,000,000-byte operating target is tighter than the halt.
  * Crossing either one refuses the claim. The bound stays the measured controller envelope.
  */
 export async function admitPropsController(input: {

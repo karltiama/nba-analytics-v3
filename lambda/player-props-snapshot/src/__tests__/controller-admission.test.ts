@@ -24,7 +24,7 @@ describe('props controller admission', () => {
   it('keeps the measured controller and worker bounds', () => {
     expect(PROPS_CONTROLLER_PHYSICAL_GROWTH_BOUND_BYTES).toBe(114_688);
     expect(PROPS_PULL_CONTROL_PHYSICAL_GROWTH_BOUND_BYTES).toBe(212_992);
-    expect(CLUSTER_WARNING_BYTES).toBe(350_000_000);
+    expect(CLUSTER_WARNING_BYTES).toBe(390_000_000);
     expect(CLUSTER_HALT_BYTES).toBe(450_000_000);
   });
 

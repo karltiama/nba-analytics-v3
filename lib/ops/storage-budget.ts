@@ -112,8 +112,14 @@ export function currentDatabaseQuotaIsFalsePass(currentDatabaseBytes: number, cl
   return classifyFreePlanQuota(currentDatabaseBytes).pass && !classifyFreePlanQuota(clusterBytes).pass;
 }
 
-/** Decimal bytes. These are not mebibytes. */
-export const CLUSTER_WARNING_BYTES = 350_000_000;
+/**
+ * Decimal bytes. These are not mebibytes.
+ * The warning line is also the operating target: props pulls and bounded recovery are refused
+ * when the cluster plus reservations would reach it. It stays below the restrict line and leaves
+ * room for the scoreboard, game-status and nightly reservations under the halt.
+ * infra/injury-retention.tf alerts ahead of it; move both together.
+ */
+export const CLUSTER_WARNING_BYTES = 390_000_000;
 export const CLUSTER_RESTRICT_BYTES = 400_000_000;
 export const CLUSTER_HALT_BYTES = 450_000_000;
 /**

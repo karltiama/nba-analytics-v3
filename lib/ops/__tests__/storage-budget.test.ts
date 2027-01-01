@@ -84,9 +84,9 @@ describe('storage write gate', () => {
   const now = '2026-11-13T20:00:00.000Z';
   const fresh = { valid: true as const, measuredAt: '2026-11-13T19:30:00.000Z' };
 
-  it('warns at 350,000,000 bytes and still allows historical writes', () => {
-    expect(CLUSTER_WARNING_BYTES).toBe(350_000_000);
-    const decision = admit('historical_raw_props', { ...fresh, clusterBytes: 350_000_000 }, now);
+  it('warns at 390,000,000 bytes and still allows historical writes', () => {
+    expect(CLUSTER_WARNING_BYTES).toBe(390_000_000);
+    const decision = admit('historical_raw_props', { ...fresh, clusterBytes: 390_000_000 }, now);
     expect(decision.pressure).toBe('warning');
     expect(decision.allowed).toBe(true);
   });
